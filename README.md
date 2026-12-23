@@ -8,17 +8,29 @@
 - **Claude uses the app's own tools:** the in-app browser, computer control, terminal, file edits and plugins.
 - **One command** to install, update or remove, on [macOS](#install-on-a-mac) and [Windows](#install-on-windows).
 
+**[Will this get my account banned? And other questions](#faq)** · [Install on a Mac](#install-on-a-mac) · [Install on Windows](#install-on-windows)
+
 The full recording, 58 seconds: [docs/demo.mp4](docs/demo.mp4)
 
 > Unofficial. Not affiliated with Anthropic or OpenAI. Usage counts against your Claude plan, like any Claude Code session ([Anthropic's notes](https://code.claude.com/docs/en/legal-and-compliance)).
 
-## Before you install
+## FAQ
 
-**Can this get my Claude account banned?** The bridge runs the official, unmodified Claude Code (`claude -p`) with your own login. It never reads, copies or forwards your Claude credentials. Anthropic says you can still use `claude -p` and third-party apps with your plan's usage limits ([update of October 7, 2026](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)). For heavy use, switch to an Anthropic API key (see "Claude login or API key" under [Configuration](#configuration)).
+### Can this get my Claude account banned?
 
-**Does it change anything for GPT?** GPT keeps its own login, features and compaction. Its requests pass through the bridge on your computer and go on to OpenAI as the app sent them. If the bridge stops, GPT stops too until it is back, usually within a minute. Uninstalling takes the one changed setting, `openai_base_url`, back out.
+The bridge runs the official, unmodified Claude Code (`claude -p`) with your own login. It never reads, copies or forwards your Claude credentials. Anthropic says you can still use `claude -p` and third-party apps with your plan's usage limits ([update of October 7, 2026](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)). For heavy use, switch to an Anthropic API key (see "Claude login or API key" under [Configuration](#configuration)).
 
-**Does it modify the ChatGPT app?** No. It adds that one setting to the app's `config.toml`, after a backup.
+### Does it change anything for GPT?
+
+GPT keeps its own login, features and compaction. Its requests pass through the bridge on your computer and go on to OpenAI as the app sent them. If the bridge stops, GPT stops too until it is back, usually within a minute. The app itself is not modified. Installing backs up its settings and adds one, `openai_base_url`, and uninstalling takes it back out.
+
+### Why not just use Claude Code or the Claude app?
+
+This gives Claude the ChatGPT app's tools and interface: the in-app browser, computer control, plugins and connectors, approvals and tool cards. You can also switch between Claude and GPT in the same chat.
+
+### Why not just ask Claude or Codex to build one?
+
+You can, and a basic bridge works in an afternoon. The hard part is the long tail that only shows up in daily use: keeping Claude's prompt cache warm (97 to 98% of input from the cache), compaction that doesn't resend the whole chat, Stop and resume without losing tool results, screenshots that push a long chat past the size limit, and GPT chats that keep working after Claude has answered in them. Its separate-window form has been used daily for over two weeks, and [VERIFICATION.md](VERIFICATION.md) lists each problem found, its fix and the test that covers it.
 
 ## Install on a Mac
 
@@ -223,22 +235,6 @@ How each project works was checked October 14, 2026. Stars are GitHub stars on D
 | [wbopan/claude-in-codex](https://github.com/wbopan/claude-in-codex) (1 star) | Menu bar app that hooks the app's internals through the Node inspector | Not documented | Notarized DMG; app version 26.924 disabled the hook |
 | [lidge-jun/opencodex](https://github.com/lidge-jun/opencodex) (19.2k stars), [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) (61.1k stars) | General model proxies | Only through raw OAuth tokens or an API key | With raw Claude OAuth tokens: Anthropic blocked third-party use on January 9, 2026 and has billed it as extra usage since April 4, 2026. Their `claude` CLI mode is stateless and has no tools |
 
-
-## FAQ
-
-<details>
-<summary>Why not just use Claude Code or the Claude app?</summary>
-
-This gives Claude the ChatGPT app's tools and interface: the in-app browser, computer control, plugins and connectors, approvals and tool cards. You can also switch between Claude and GPT in the same chat.
-
-</details>
-
-<details>
-<summary>Why not just ask Claude or Codex to build one?</summary>
-
-You can, and a basic bridge works in an afternoon. The hard part is the long tail that only shows up in daily use: keeping Claude's prompt cache warm (97 to 98% of input from the cache), compaction that doesn't resend the whole chat, Stop and resume without losing tool results, screenshots that push a long chat past the size limit, and GPT chats that keep working after Claude has answered in them. Its separate-window form has been used daily for over two weeks, and [VERIFICATION.md](VERIFICATION.md) lists each problem found, its fix and the test that covers it.
-
-</details>
 
 ## Configuration
 
