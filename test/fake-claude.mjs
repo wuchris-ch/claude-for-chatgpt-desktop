@@ -9,7 +9,8 @@ import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/st
 const arg=name=>process.argv[process.argv.indexOf(name)+1];
 // Like Claude Code, an alias resolves through the ANTHROPIC_DEFAULT_*_MODEL
 // pins or its built-in table. FAKE_CLAUDE_MODEL simulates a substituted model.
-const ALIASES={fable:'claude-fable-5-2',opus:'claude-opus-5-6',sonnet:'claude-sonnet-5-6',haiku:'claude-haiku-5-5'};
+// FAKE_CLAUDE_OPUS moves the opus alias, as a Claude Code update does.
+const ALIASES={fable:'claude-fable-5-2',opus:process.env.FAKE_CLAUDE_OPUS||'claude-opus-5-6',sonnet:'claude-sonnet-5-6',haiku:'claude-haiku-5-5'};
 const PINS={fable:process.env.ANTHROPIC_DEFAULT_FABLE_MODEL,opus:process.env.ANTHROPIC_DEFAULT_OPUS_MODEL,sonnet:process.env.ANTHROPIC_DEFAULT_SONNET_MODEL,haiku:process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL};
 const requested=arg('--model');
 const model=process.env.FAKE_CLAUDE_MODEL||PINS[requested]||ALIASES[requested]||requested;
@@ -18,6 +19,9 @@ const mcpArg=arg('--mcp-config');
 const config=JSON.parse(mcpArg.trimStart().startsWith('{')?mcpArg:fs.readFileSync(mcpArg,'utf8')).mcpServers.chatgpt;
 const countFile=path.join(path.dirname(arg('--system-prompt-file')),'fake-starts');
 fs.appendFileSync(countFile,'start\n');
+const besidePrompt=name=>path.join(path.dirname(arg('--system-prompt-file')),name);
+// Whether each start may write the prompt cache.
+fs.appendFileSync(besidePrompt('fake-caching'),(process.env.DISABLE_PROMPT_CACHING?'off':'on')+'\n');
 // Like a Claude Code transcript: every prompt and assistant message by uuid, in order.
 const entriesFile=path.join(path.dirname(arg('--system-prompt-file')),'fake-entries');
 const entry=x=>fs.appendFileSync(entriesFile,JSON.stringify({session:process.argv.includes('--resume')?arg('--resume'):arg('--session-id'),...x})+'\n');
@@ -38,6 +42,29 @@ const text=value=>{start();event({type:'content_block_start',index:0,content_blo
 // Mirrors Claude Code 2.1.300: an API error is a synthetic message, then an error result naming the status.
 const apiError=status=>{send({type:'assistant',uuid:randomUUID(),error:status===429?'rate_limit':'server_error',message:{model:'<synthetic>',content:[{type:'text',text:`API Error: ${status} Overloaded.`}]}});
  send({type:'result',subtype:'success',is_error:true,api_error_status:status,result:`API Error: ${status} Overloaded.`,modelUsage:{},permission_denials:[]});};
+// Mirrors Claude Code 2.1.319 at a plan limit on a subscription login: the
+// synthetic message names usage_limit_reached and the limit, and the result
+// repeats the kind. It never reports one on an API key, which a file beside
+// the system prompt overrides; another file sets the limit for every request.
+// credits-limit is the second form, built from the Claude Code 2.1.321 binary:
+// a model that runs on usage credits, with its included allowance used up.
+const planLimit=request=>{
+ const credits=request.includes('credits-limit');
+ const info={status:'rejected',...(request.includes('unknown-reset')?{}:{resetsAt:Math.floor(Date.now()/1000)+3*3600}),rateLimitType:credits?'seven_day_overage_included':'five_hour',overageStatus:'rejected',isUsingOverage:false,
+  ...(credits?{unifiedRateLimitFallbackAvailable:false,overageDisabledReason:'org_level_disabled'}:{})};
+ const said=credits?"You've reached your Fable limit. Switch to another model to continue.":"You've hit your 5-hour limit \u00b7 resets 4:56pm (America/Vancouver)";
+ const kind=credits?'model_requires_usage_credits':'usage_limit_reached';
+ send({type:'assistant',uuid:randomUUID(),error:'rate_limit',api_error:kind,api_error_status:429,api_error_params:{rate_limit_info:info},message:{model:'<synthetic>',content:[{type:'text',text:said}]}});
+ send({type:'result',subtype:'success',is_error:true,api_error_status:429,api_error:kind,result:said,modelUsage:{},permission_denials:[]});
+};
+const limited=request=>!process.env.ANTHROPIC_API_KEY&&(request.includes('plan-limit')||request.includes('credits-limit')||fs.existsSync(besidePrompt('fake-plan-limit')))||fs.existsSync(besidePrompt('fake-plan-limit-always'));
+// Mirrors Claude Code 2.1.354 when the session to resume is gone: an error
+// result before init, the same line on stderr, and exit code 1. A file beside
+// the system prompt lists the sessions that are gone.
+if(process.argv.includes('--resume')&&fs.existsSync(besidePrompt('fake-missing-sessions'))&&fs.readFileSync(besidePrompt('fake-missing-sessions'),'utf8').split('\n').includes(arg('--resume'))) {
+ const said='No conversation found with session ID: '+arg('--resume');
+ send({type:'result',subtype:'error_during_execution',is_error:true,num_turns:0,errors:[said],modelUsage:{},permission_denials:[]});console.error(said);process.exit(1);
+}
 const client=new Client({name:'fixture',version:'1'});
 await client.connect(new StreamableHTTPClientTransport(new URL(config.url),{requestInit:{headers:config.headers}}));
 const listed=await client.listTools();
@@ -60,33 +87,10 @@ function elideBase64(text) {
  }
  return out+text.slice(start);
 }
-// Mirrors Claude Code 2.1.317 running /compact on a fork: status, init, the
-// boundary with token counts, then a result with no text. It refuses the
-// command under --disable-slash-commands. Files beside the system prompt make
-// it fail, refuse, wait or call a tool.
-async function compact() {
- const dir=path.dirname(arg('--system-prompt-file'));const session_id=process.argv.includes('--fork-session')?randomUUID():arg('--resume');
- fs.appendFileSync(path.join(dir,'fake-compactions'),JSON.stringify({session_id,from:arg('--resume'),fork:process.argv.includes('--fork-session'),effort:arg('--effort'),requested,model,pin:PINS.opus??null,slash:!process.argv.includes('--disable-slash-commands'),partial:process.argv.includes('--include-partial-messages'),tools:listed.tools.map(t=>t.name),prompt:fs.readFileSync(arg('--system-prompt-file'),'utf8').slice(0,40)})+'\n');
- if(process.argv.includes('--disable-slash-commands')||fs.existsSync(path.join(dir,'fake-compact-refuse'))) {
-  send({type:'system',subtype:'init',session_id,model,tools:[],mcp_servers:[{name:'chatgpt',status:'connected'}]});
-  send({type:'assistant',session_id,message:{model:'<synthetic>',content:[{type:'text',text:"/compact isn't available in this environment."}]}});
-  send({type:'result',subtype:'success',is_error:false,session_id,result:"/compact isn't available in this environment.",modelUsage:{[model]:{}},permission_denials:[]});return;
- }
- send({type:'system',subtype:'status',status:'compacting',session_id});
- if(fs.existsSync(path.join(dir,'fake-compact-tool')))fs.writeFileSync(path.join(dir,'fake-compact-tool'),JSON.stringify(await client.callTool({name:'exec',arguments:{input:'text("during compaction");'}})));
- const wait=path.join(dir,'fake-compact-wait');
- if(fs.existsSync(wait))await new Promise(r=>setTimeout(r,Number(fs.readFileSync(wait,'utf8'))));
- if(fs.existsSync(path.join(dir,'fake-compact-fail'))){send({type:'result',subtype:'error_during_execution',is_error:true,session_id,errors:['fixture compaction failure'],modelUsage:{},permission_denials:[]});return;}
- send({type:'system',subtype:'status',status:null,compact_result:'success',session_id});
- send({type:'system',subtype:'init',session_id,model,tools:['mcp__chatgpt__exec'],mcp_servers:[{name:'chatgpt',status:'connected'}]});
- send({type:'system',subtype:'compact_boundary',session_id,compact_metadata:{trigger:'manual',pre_tokens:381000,post_tokens:12000}});
- send({type:'user',session_id,message:{role:'user',content:'This session is being continued from a previous conversation.'}});
- send({type:'result',subtype:'success',is_error:false,session_id,result:'',modelUsage:{[model]:{}},permission_denials:[]});
-}
+let loneTwice=false;
 input.on('line',async line=>{
  // Mirrors Claude Code 2.1.321: unless a message is marked client_composed, an
- // @/path in its last text block is read and given to the model, and /compact
- // is a command.
+ // @/path in its last text block is read and given to the model.
  const msg=JSON.parse(line);
  // The bridge's stop on Windows. Like Claude Code, it acts as an interrupt does.
  if(msg.type==='control_request'){interrupted=true;send({type:'control_response',response:{subtype:'success',request_id:msg.request_id}});process.emit('SIGINT');return;}
@@ -94,7 +98,6 @@ input.on('line',async line=>{
  const lastText=(Array.isArray(msg.message.content)?msg.message.content:[{type:'text',text:String(msg.message.content)}]).filter(b=>b.type==='text').at(-1)?.text??'';
  const mentioned=composed?'':[...lastText.matchAll(/(?:^|\s)@(\/\S+)/g)].map(m=>{try{return ' MENTIONED '+fs.readFileSync(m[1],'utf8').trim();}catch{return '';}}).join('');
  const request=elideBase64(JSON.stringify(msg.message.content))+mentioned;
- if(msg.message.content==='/compact'&&!composed){initialized=true;await compact();return;}
  if(!initialized) {
   initialized=true;
   // Claude Code 2.1.300 refuses a truncating resume before init when the dropped
@@ -156,13 +159,21 @@ input.on('line',async line=>{
   for(let n=0;n<value.length;n+=5)event({type:'content_block_delta',index:0,delta:{type:'text_delta',text:value.slice(n,n+5)}});
   assistant([{type:'text',text:value}]);finish();return;
  }
+ // The completion line alone, which ends the turn (Opus 5.5 on November 25, 2026).
+ if(request.includes('browser-lone-twice'))loneTwice=true;
+ if(request.includes('browser-lone')||loneTwice&&request.includes('[Note from the bridge')) {
+  const value='::browser-complete{title="Checked the dock page"}';
+  start();event({type:'content_block_start',index:0,content_block:{type:'text',text:''}});event({type:'content_block_delta',index:0,delta:{type:'text_delta',text:value}});
+  assistant([{type:'text',text:value}]);finish();return;
+ }
+ if(request.includes('[Note from the bridge')&&request.includes('::browser-complete')){text('The dock page is checked.');return;}
  // Stands in for a long think: no stream events at all until the answer.
  if(request.includes('silent-think')){setTimeout(()=>text('AWAKE'),Number(/silent-think-(\d+)/.exec(request)?.[1]??1000));return;}
- if(request.includes('env-probe')){text('ENV '+process.env.MCP_TOOL_TIMEOUT+' '+process.env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH+' idle:'+process.env.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT+' output:'+process.env.MAX_MCP_OUTPUT_TOKENS+' size:'+listed.tools[0]?._meta?.['anthropic/maxResultSizeChars']+' ttl:'+process.env.CLAUDE_CODE_PROMPT_CACHE_TTL+' discovery:'+process.env.MCP_DISCOVERY_CACHE+' token:'+(process.env.CLAUDE_CODE_OAUTH_TOKEN??'none'));return;}
+ if(request.includes('env-probe')){text('ENV '+process.env.MCP_TOOL_TIMEOUT+' '+process.env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH+' idle:'+process.env.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT+' output:'+process.env.MAX_MCP_OUTPUT_TOKENS+' size:'+listed.tools[0]?._meta?.['anthropic/maxResultSizeChars']+' ttl:'+process.env.CLAUDE_CODE_PROMPT_CACHE_TTL+' discovery:'+process.env.MCP_DISCOVERY_CACHE+' autocompact:'+(process.env.DISABLE_AUTO_COMPACT?'off':'on')+' token:'+(process.env.CLAUDE_CODE_OAUTH_TOKEN??'none'));return;}
  // Mirrors Claude Code 2.1.321, recorded November 16, 2026: a retry notice, the first-token time and cache
  // use on message_start, the plan's limits after the request, and usage for the whole native session.
  if(request.includes('log-probe')) {
-  const counter=path.join(path.dirname(arg('--system-prompt-file')),'fake-log-probe-'+(process.argv.includes('--resume')?arg('--resume'):arg('--session-id')));
+  const counter=besidePrompt('fake-log-probe-'+(process.argv.includes('--resume')?arg('--resume'):arg('--session-id'))+'-'+model);
   const turns=(fs.existsSync(counter)?Number(fs.readFileSync(counter,'utf8')):0)+1;fs.writeFileSync(counter,String(turns));
   send({type:'system',subtype:'api_retry',attempt:1,max_retries:10,retry_delay_ms:1200,error_status:529,error:'server_error'});
   send({type:'stream_event',ttft_ms:1454,event:{type:'message_start',message:{model,usage:{input_tokens:2,cache_creation_input_tokens:646,cache_read_input_tokens:42337,cache_creation:{ephemeral_5m_input_tokens:request.includes('short-cache')?646:0,ephemeral_1h_input_tokens:request.includes('short-cache')?0:646},output_tokens:4}}}});
@@ -209,6 +220,14 @@ input.on('line',async line=>{
   text('RESULTS '+JSON.stringify(results));return;
  }
  if(request.includes('compaction_request')) {
+  // Each compaction run, so a test can tell the bridge's idle ones (no partial messages) from the desktop's.
+  fs.appendFileSync(besidePrompt('fake-compactions'),JSON.stringify({from:arg('--resume'),fork:process.argv.includes('--fork-session'),effort:arg('--effort'),requested,model,pin:PINS.opus??null,slash:!process.argv.includes('--disable-slash-commands'),partial:process.argv.includes('--include-partial-messages'),turnStopped:request.includes('<turn_stopped>'),tools:listed.tools.map(t=>t.name),prompt:fs.readFileSync(arg('--system-prompt-file'),'utf8').slice(0,40)})+'\n');
+  // Files beside the system prompt make a compaction wait (once), fail or call a tool.
+  const wait=besidePrompt('fake-compact-wait');
+  if(fs.existsSync(wait)){const ms=Number(fs.readFileSync(wait,'utf8'));fs.rmSync(wait);await new Promise(r=>setTimeout(r,ms));}
+  if(fs.existsSync(besidePrompt('fake-compact-fail'))){send({type:'result',subtype:'error_during_execution',is_error:true,errors:['fixture compaction failure'],modelUsage:{},permission_denials:[]});return;}
+  if(fs.existsSync(besidePrompt('fake-compact-empty'))){text('');return;}
+  if(fs.existsSync(besidePrompt('fake-compact-tool')))fs.writeFileSync(besidePrompt('fake-compact-tool'),JSON.stringify(await client.callTool({name:'exec',arguments:{input:'text("during compaction");'}})));
   // What Claude Code 2.1.321 answers when the session with this request no longer fits the window.
   const tooLong=path.join(path.dirname(arg('--system-prompt-file')),'fake-fork-too-long');
   if(fs.existsSync(tooLong)){fs.appendFileSync(tooLong,'x');send({type:'assistant',error:'invalid_request',message:{model:'<synthetic>',content:[{type:'text',text:'Prompt is too long'}]}});send({type:'result',subtype:'success',is_error:true,result:'Prompt is too long',modelUsage:{},permission_denials:[]});return;}
@@ -234,7 +253,7 @@ input.on('line',async line=>{
  // off, it ends the turn with a synthetic invalid_request error.
  if(request.includes('safety-flag')) {
   if(!process.env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK){send({type:'assistant',uuid:randomUUID(),message:{model:'claude-opus-4-8',content:[{type:'text',text:'Fallback answer.'}]}});finish();return;}
-  const said="API Error: Opus 5.6's safeguards flagged this message. Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag legitimate cybersecurity work.\n\nDetails: `[cyber]`\n\nRequest ID: req_fixture";
+  const said="API Error: Opus 5.5's safeguards flagged this message. Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag legitimate cybersecurity work.\n\nDetails: `[cyber]`\n\nRequest ID: req_fixture";
   send({type:'assistant',uuid:randomUUID(),error:'invalid_request',isApiErrorMessage:true,message:{model:'<synthetic>',content:[{type:'text',text:said}]}});
   send({type:'result',subtype:'success',is_error:true,result:said,modelUsage:{},permission_denials:[]});return;
  }
@@ -274,7 +293,7 @@ input.on('line',async line=>{
   busy=true;await client.callTool({name:'exec',arguments:next});busy=false;text('DONE');return;
  }
  if(request.includes('slow-response')){start();event({type:'content_block_start',index:0,content_block:{type:'text',text:''}});event({type:'content_block_delta',index:0,delta:{type:'text_delta',text:'waiting'}});return;}
- if(request.includes('invoke-tool')||request.includes('racing-tool')||request.includes('timeout-tool')||request.includes('stop-after-tool')||request.includes('tool-then-api-error')||request.includes('abort-on-sigint')){
+ if(request.includes('invoke-tool')||request.includes('racing-tool')||request.includes('timeout-tool')||request.includes('stop-after-tool')||request.includes('tool-then-api-error')||request.includes('tool-then-limit')||request.includes('abort-on-sigint')){
   const args={input:'text("hello");\ntext(42);'};start();
   const early=request.includes('racing-tool')?client.callTool({name:'exec',arguments:args}):null;
   if(early)await new Promise(r=>setTimeout(r,150));
@@ -287,6 +306,7 @@ input.on('line',async line=>{
   try {result=await(early??client.callTool({name:'exec',arguments:args},undefined,request.includes('timeout-tool')?{timeout:150}:{signal:abort.signal}));}
   catch(error){busy=false;if(abort.signal.aborted)return;text('NATIVE RETRY THAT MUST NOT BE LOST');return;}
   busy=false;
+  if(request.includes('tool-then-limit')&&!process.env.ANTHROPIC_API_KEY){planLimit(request);return;}
   if(request.includes('tool-then-api-error')){if(!request.includes('unstarted'))attachQueued();apiError(429);return;}
   if(request.includes('stop-after-tool')) {process.on('SIGINT',()=>setTimeout(()=>process.exit(130),250));start();event({type:'content_block_start',index:0,content_block:{type:'text',text:'waiting after tool'}});return;}
   if(JSON.stringify(queued).includes('think-only')) {

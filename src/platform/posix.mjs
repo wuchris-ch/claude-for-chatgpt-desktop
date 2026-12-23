@@ -17,3 +17,5 @@ export const stopClaude=(child,signal)=>child.kill(signal);
 export const replaceFile=(from,to)=>fs.renameSync(from,to);
 export const localShutdown=false;
 export const STOP_SIGNALS=['SIGINT','SIGTERM'];
+// The separate Claude window, which src/window.mjs reopens, is a Mac feature.
+export const separateWindow=true;

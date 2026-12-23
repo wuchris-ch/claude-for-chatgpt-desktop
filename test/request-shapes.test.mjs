@@ -34,7 +34,7 @@ test('a new turn after a Stop during a host tool resumes as a stopped turn, not 
  assert.equal(logs.some(x=>x.event==='history_import'),false);
 });
 test('a tool cycle keeps its system prompt when Claude Code reports a newer version of the alias',async t=>{
- const previous=process.env.FAKE_CLAUDE_MODEL;process.env.FAKE_CLAUDE_MODEL='claude-opus-5-7';
+ const previous=process.env.FAKE_CLAUDE_MODEL;process.env.FAKE_CLAUDE_MODEL='claude-opus-5-6';
  t.after(()=>{if(previous===undefined)delete process.env.FAKE_CLAUDE_MODEL;else process.env.FAKE_CLAUDE_MODEL=previous;});
  const {post,logs}=await setup(t);const first=request('invoke-tool');
  const call=output(await post(first))[0];

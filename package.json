@@ -1,7 +1,7 @@
 {
   "name": "claude-for-chatgpt-desktop",
-  "version": "0.3.34",
-  "description": "Use Claude Fable, Opus, Sonnet or Haiku as the model in the ChatGPT desktop app on macOS, with the app's own tools, through your Claude Code login.",
+  "version": "0.3.35",
+  "description": "Use Claude Fable, Opus, Sonnet or Haiku as the model in the ChatGPT desktop app on macOS or Windows, with the app's own tools, through your Claude Code login.",
   "license": "MIT",
   "author": "wuchris-ch",
   "repository": {
@@ -18,11 +18,13 @@
     "chatgpt",
     "codex",
     "mcp",
-    "macos"
+    "macos",
+    "windows"
   ],
   "type": "module",
   "os": [
-    "darwin"
+    "darwin",
+    "win32"
   ],
   "engines": {
     "node": ">=24"
@@ -30,10 +32,11 @@
   "scripts": {
     "start": "node src/server.mjs",
     "test": "node --test test/*.test.mjs && python3 -m unittest discover -s test -p 'test_*.py'",
+    "test:node": "node --test test/*.test.mjs",
     "test:live": "node e2e/live.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
-    "ws": "8.22.1"
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "ws": "8.23.4"
   }
 }

@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {ListToolsRequestSchema, CallToolRequestSchema} from '@modelcontextprotocol/sdk/types.js';
-import {digest, thinkingKind, isCheckpoint, normalizeTools, mcpResult, systemPrompt, userInput, fitReplay, replayImageNote, asPrompt, mergeText, steeringPrompt, isResult, isCallResult, isHostCall, isIncoming, newNotes, inputKey, historyItems, historyStamp, historyMarks, historyDifference, extendsHistory, historyEnd, afterStop, stoppedTurnNote, resumeAfterStop, resampledSteer, userStopped, userTurn, timeNote, goalToolNote, otherModelTurns, otherModelAfterStop, OTHER_MODEL_NOTE, outputSchema, offersWebSearch, ResponseStream, CompactionStream, COMPACTION_REQUEST, idleNotice, afterWithdrawn, isSafetyFlag, safetyFlagNote, API_FAILED, CLAUDE_EXITED} from './protocol.mjs';
+import {digest, thinkingKind, isCheckpoint, isAgentsRefresh, normalizeTools, mcpResult, systemPrompt, userInput, fitReplay, replayEstimate, replayImageNote, asPrompt, mergeText, steeringPrompt, isResult, isCallResult, isHostCall, isIncoming, newNotes, inputKey, historyItems, historyStamp, historyMarks, historyDifference, extendsHistory, historyEnd, afterStop, stoppedTurnNote, resumeAfterStop, resampledSteer, userStopped, userTurn, timeNote, goalToolNote, otherModelTurns, otherModelAfterStop, OTHER_MODEL_NOTE, outputSchema, ResponseStream, CompactionStream, COMPACTION_REQUEST, COMPLETION_ONLY, COMPLETION_CONTINUE_NOTE, checkpointPrompt, checkpointWithLater, compactLimit, afterWithdrawn, steerItems, loudLines, PLAN_LIMIT_ERRORS, isSafetyFlag, safetyFlagNote, API_FAILED, CLAUDE_EXITED} from './protocol.mjs';
 import {effortFor, labelFor, startedModelMatches} from './models.mjs';
 import {boundToolImages, assertModelInputFits} from './image-history.mjs';
 import {host} from './platform/index.mjs';
@@ -18,6 +18,9 @@ import {WEB_RUN_TOOL, runSearch, searchAction, searchContext} from './search.mjs
 const MAX_RESULT_CHARS=1000000;
 // Claude Code caches prompts for an hour on a subscription.
 const CACHE_TTL_MS=3600000;
+// Claude Code deletes a transcript its cleanupPeriodDays after its last use,
+// 30 days by default, and then answers a resume with this error before init.
+const NO_SESSION=/No conversation found with session ID/i;
 
 // Tool lists are stored by content so a compaction can list exactly the tools
 // the session it forks ran with: tool definitions are part of the cached prompt.
@@ -54,12 +57,24 @@ function cardProblem(tool,args) {
 const KEEP_ENV=new Set(['CLAUDE_CONFIG_DIR']);
 const modelChanged=(actual,expected)=>new Error(`Claude Code answered with ${actual} instead of ${expected}. Its safety classifiers can re-run a flagged request on a fallback model; the bridge stops rather than change models silently. Rephrase the request or pick another model.`);
 // A turn that Claude Code 2.1.299 would compact while idle: a finished turn
-// of a main thread, without structured output, that reached minTokens.
-export const idleEligible=(record,minTokens)=>!!minTokens&&record.kind==='turn'&&record.started&&!record.inflight&&!record.stop&&!record.subagent&&!record.structured&&!!record.cacheAt&&(record.contextTokens??0)>=minTokens;
+// of a main thread, without structured output, that reached minTokens. The
+// size is the one the desktop shows, which counts what older idle summaries
+// replaced. A turn that already started from an idle checkpoint is not: the
+// desktop compacts it at its next request, from that checkpoint.
+// Nor is a guess at the user's next message, which nothing resumes.
+// A turn stopped after it reached the API (a Stop, an API error such as a
+// plan limit, a restart) counts too, at the size and cache time of its last
+// request. One paused for a compaction goes on in a new context window.
+const idleState=record=>!record.inflight&&!record.stop||!!record.inflight&&!!record.stop?.cacheAt&&record.stop.cacheAt===record.cacheAt&&record.stop.reason!=='compacted_mid_turn';
+export const idleEligible=(record,minTokens)=>!!minTokens&&record.kind==='turn'&&record.started&&idleState(record)&&!record.subagent&&!record.prediction&&!record.structured&&!record.compactDue&&!!record.cacheAt&&(record.contextTokens??0)+(record.summarized??0)>=minTokens;
 // Claude Code reports a native session's usage so far, and a fork carries
 // its parent's. The difference is what one run used.
 const nativeUsage=u=>u?{cache_read:u.cacheReadInputTokens??0,cache_write:u.cacheCreationInputTokens??0,input:u.inputTokens??0,output:u.outputTokens??0}:null;
 const usageSince=(now,before)=>now&&before&&Object.keys(now).every(k=>now[k]>=before[k])?Object.fromEntries(Object.keys(now).map(k=>[k,now[k]-before[k]])):{};
+// The last reported total of each model a native session ran, by model id.
+// Records from before 0.3.35 kept only the last model's.
+const ZERO_USAGE={cache_read:0,cache_write:0,input:0,output:0};
+const usageBy=record=>({...(record.nativeUsage&&record.activeModel?{[record.activeModel]:record.nativeUsage}:{}),...record.nativeUsageBy});
 // A compaction that takes longer than this is stopped, and a request waits
 // this long at most for a stopped one to exit.
 const IDLE_COMPACT_TIMEOUT_MS=900000,IDLE_CANCEL_WAIT_MS=10000;
@@ -70,11 +85,30 @@ function claudeArgs(claudeModel,effort,mcpFile,systemFile) {
     '--tools','','--strict-mcp-config','--mcp-config',mcpFile,'--allowedTools','mcp__chatgpt__*','--permission-mode','dontAsk',
     '--setting-sources','','--system-prompt-snapshot','off','--system-prompt-file',systemFile];
 }
+// When the plan rejects requests: by model, and under '*' for the 5-hour and
+// weekly limits, which hold for every model. An idle compaction skips a model
+// at its limit, where it could only fail: 9 failed that way in the
+// separate-window bridge from November 8 to December 17, 2026. A limit Claude
+// Code gives no reset time for is tried again after an hour. A request the
+// plan allows lifts the block.
+const PLAN_RETRY_MS=3600000;
+const ACCOUNT_LIMITS=new Set(['five_hour','seven_day']);
+export function notePlanBlock(bridge,model,info,now=Date.now()) {
+  const resetsAt=(info?.resetsAt??0)*1000,until=resetsAt>now?resetsAt:now+PLAN_RETRY_MS;
+  const key=ACCOUNT_LIMITS.has(info?.rateLimitType)?'*':model.claude_model;
+  bridge.planBlocks.set(key,Math.max(bridge.planBlocks.get(key)??0,until));
+  return until;
+}
+export const planBlockedUntil=(bridge,model)=>Math.max(bridge.planBlocks?.get('*')??0,bridge.planBlocks?.get(model.claude_model)??0);
 // pinned is the model id every internal model choice is set to, or null.
-function claudeEnv(bridge,pinned) {
+// follow is the family of an alias entry whose own choice stays open: set, the
+// variable would also decide what the alias starts, and a bridge that keeps
+// running would hold a chat on the old release after Claude Code is updated.
+function claudeEnv(bridge,pinned,follow=null) {
   const env={...process.env};
   for(const given of Object.keys(env)){const name=host.envName(given);if((name.startsWith('ANTHROPIC_')||name.startsWith('CLAUDE_')||name.startsWith('CODEX_'))&&!KEEP_ENV.has(name))delete env[given];}
   if(pinned)Object.assign(env,{ANTHROPIC_DEFAULT_FABLE_MODEL:pinned,ANTHROPIC_DEFAULT_OPUS_MODEL:pinned,ANTHROPIC_DEFAULT_SONNET_MODEL:pinned,ANTHROPIC_DEFAULT_HAIKU_MODEL:pinned,CLAUDE_CODE_SUBAGENT_MODEL:pinned});
+  if(follow)delete env[`ANTHROPIC_DEFAULT_${follow.toUpperCase()}_MODEL`];
   Object.assign(env,{CLAUDE_CODE_DISABLE_AUTO_MEMORY:'1',DISABLE_AUTOUPDATER:'1',
     // When a safety classifier flags a message, Claude Code otherwise runs it
     // again on an older model (Opus 4.8 for cyber, Opus 5 for biology), and the
@@ -89,6 +123,11 @@ function claudeEnv(bridge,pinned) {
     // higher rate, and a chat left for more than 5 minutes is not written
     // again in full.
     CLAUDE_CODE_PROMPT_CACHE_TTL:'1h',
+    // The app compacts a chat, from the size the bridge reports. Since 2.1.334
+    // Claude Code also compacts by itself, near 367K tokens by default, in the
+    // middle of a turn and with nothing shown in the app, unless the user has
+    // turned that off in their own Claude Code.
+    DISABLE_AUTO_COMPACT:'1',
     // A rollout can turn on the MCP discovery cache, which lists a server's
     // tools from an earlier run and connects it at the first tool call. The
     // relay is a new server with its own tool list on every run.
@@ -103,7 +142,8 @@ function claudeEnv(bridge,pinned) {
     // otherwise moves large results, such as browser snapshots, to a file.
     MAX_MCP_OUTPUT_TOKENS:'200000',
     // Code mode documents every nested tool (shell, apply_patch, web__run, apps)
-    // inside the exec description, ~355k chars. Claude Code cuts MCP
+    // inside the exec description: about 25k chars in December 2026, up to 355k
+    // before tool search deferred connector tools. Claude Code cuts MCP
     // descriptions at 2048 chars by default, hiding almost all of it.
     CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH:'4000000'});
   // Login mode runs the user's own Claude Code login. API key mode hands
@@ -283,8 +323,9 @@ export class Session {
   steer(fresh) {
     const uuid=randomUUID();
     this.child.stdin.write(JSON.stringify({type:'user',uuid,client_composed:true,message:{role:'user',content:mergeText(steeringPrompt(fresh))},session_id:this.record.claudeId,parent_tool_use_id:null})+'\n');
-    this.log('user_steering',{messages:fresh.length});
-    if(fresh.some(x=>x.type==='message'&&x.role==='user'))this.ack={thinking:''};
+    const refreshes=fresh.filter(isAgentsRefresh).length;
+    this.log('user_steering',{messages:fresh.length,...(refreshes?{agents_refresh:refreshes}:{})});
+    if(fresh.some(x=>x.type==='message'&&x.role==='user'&&!isAgentsRefresh(x)))this.ack={thinking:''};
     const keys=fresh.map(inputKey);this.steers.set(uuid,keys);
     return new Promise(resolve=>{
       const timer=setTimeout(()=>{if(this.queued.delete(uuid)){this.log('steering_unconfirmed',{});resolve();}},STEER_CONFIRM_MS);timer.unref();
@@ -295,7 +336,7 @@ export class Session {
   // plus developer notes the desktop added after the recorded history.
   withNotes(input,fresh,stamp) {
     const notes=newNotes(input,stamp);if(!notes.length)return fresh;
-    const add=new Set([...fresh,...notes]);return input.filter(x=>add.has(x));
+    const add=new Set([...fresh,...notes]);return steerItems(input.filter(x=>add.has(x)));
   }
   // A compaction at a turn boundary forks the thread's native session with
   // the same system prompt, tools and effort, so the prompt cache covers the
@@ -319,6 +360,17 @@ export class Session {
     const record=JSON.parse(read(`${id}.json`)??'null'),prompt=read(`${id}.system.txt`);
     // A turn that was stopped can be forked like a completed one.
     if(!(record?.started||record?.stop)||record.inflight&&!record.stop)return {reason:'no_completed_turn'};
+    // A checkpoint the bridge already wrote answers the compaction without
+    // Claude: the one this turn started from after an idle compaction, or one
+    // written while the thread was idle whose cache has since expired. What the
+    // conversation did after it is added to it. A turn stopped where its
+    // checkpoint was written counts as finished there.
+    const idle=record.idle?.checkpoint&&!used&&(!record.inflight||record.stop?.cacheAt===record.idle.cacheAt)&&record.idle.cacheAt===record.cacheAt&&Date.now()-record.idle.at>CACHE_TTL_MS?{history:record.history,checkpoint:record.idle.checkpoint}:null;
+    const due=record.compactDue??idle;
+    if(due&&extendsHistory(input,due.history)) {
+      const later=input.slice(historyEnd(input,due.history));
+      return {from:id.slice(0,12),checkpoint:checkpointWithLater(due.checkpoint,later),later:later.length,source:record.compactDue?'turn':'idle'};
+    }
     const model=this.bridge.models.get(record.model);
     if(!model||record.effort===undefined||!record.toolSet||!prompt||digest(prompt)!==record.instructions)return {reason:'session_settings_unknown'};
     if(!extendsHistory(input,record.history))return {reason:'history_differs'};
@@ -328,10 +380,61 @@ export class Session {
     // The record was last saved when the session's turn ended or was stopped. A
     // turn stopped just now last used the cache at its latest response.
     const cold=Date.now()-(used??fs.statSync(path.join(this.bridge.stateDir,`${id}.json`)).mtimeMs)>CACHE_TTL_MS;
-    // Once the cache has expired, a summary written while the thread was idle
-    // stands in for the conversation, as it would for the next turn.
-    const idle=!used&&cold&&!record.inflight&&record.idle?.cacheAt===record.cacheAt&&Date.now()-record.idle.at>CACHE_TTL_MS?record.idle:null;
-    return {from:id.slice(0,12),claudeId:idle?.claudeId??record.claudeId,idle:!!idle,model,ranModels:record.ranModels??[],effort:record.effort,prompt,tools:JSON.parse(tools),extra,cold,stopped:record.inflight?record.stop:null};
+    // A summary from Claude Code's /compact, written before 0.3.35, stands in
+    // for the conversation once the cache has expired.
+    const summary=!used&&cold&&!record.inflight&&record.idle?.claudeId&&record.idle.cacheAt===record.cacheAt&&Date.now()-record.idle.at>CACHE_TTL_MS?record.idle:null;
+    return {from:id.slice(0,12),claudeId:summary?.claudeId??record.claudeId,idle:!!summary,model,activeModel:record.activeModel??null,ranModels:record.ranModels??[],usage:usageBy(record),effort:record.effort,prompt,tools:JSON.parse(tools),extra,cold,stopped:record.inflight?record.stop:null};
+  }
+  // A chat that comes back after the cache expired, with an idle checkpoint
+  // waiting, gets the call that asks the desktop to compact first (see
+  // CHECKPOINT_CALL), and Claude does not start. The record stays as the idle
+  // compaction left it, which is what compactionFork reads to answer that
+  // compaction from the checkpoint, and the conditions here are its
+  // conditions for an idle checkpoint. A desktop that answers the call
+  // without compacting sends the turn again, and it starts from the
+  // checkpoint as before.
+  compactFirst({body,model}) {
+    const idle=this.record.idle;
+    if(!idle?.checkpoint||!this.record.started||this.record.inflight||this.resumeItems||this.truncate)return false;
+    if(idle.cacheAt!==this.record.cacheAt||Date.now()-idle.at<=CACHE_TTL_MS)return false;
+    if(body.__bridge_checkpoint_asked||body.__bridge_kind!=='turn'||!userTurn(body.input))return false;
+    this.log('idle_compaction_used',{before:idle.before,after:idle.after,idle_minutes:Math.round((Date.now()-idle.cacheAt)/60000),compact_first:true});
+    this.askToCompact(model);
+    return true;
+  }
+  // A chat whose native session is gone is rebuilt from the desktop's
+  // transcript, which can be far larger than what Claude last held: in the
+  // separate-window bridge on December 22, 2026 one such turn wrote 460k tokens
+  // to the cache for a chat Claude last held at 107k, and the desktop compacted
+  // a minute into it. At the size an idle chat is compacted at, the desktop
+  // compacts first instead, from a replay that writes no cache, and Claude
+  // starts in the new context window. The mark stays until a turn starts, so a Stop in between
+  // changes nothing.
+  compactBeforeRebuild({body,model}) {
+    const minTokens=this.bridge.idle?.minTokens;
+    if(!this.record.lost||!minTokens||body.__bridge_subagent)return false;
+    if(body.__bridge_checkpoint_asked||body.__bridge_kind!=='turn'||!userTurn(body.input))return false;
+    const estimate=replayEstimate(body.input);
+    if(estimate<minTokens)return false;
+    this.log('rebuild_compact_first',{estimate});
+    this.askToCompact(model);
+    return true;
+  }
+  askToCompact(model) {
+    const limit=compactLimit(model)+1;
+    this.stream.checkpointCall();this.stream.complete({input_tokens:limit,output_tokens:0,total_tokens:limit});
+    this.releaseResponse();
+  }
+  // The desktop's compaction gets a checkpoint the bridge already has, with no
+  // Claude run and no wait.
+  answerFromCheckpoint(context,found) {
+    const {body,activeStream}=context;
+    if(this.stream!==activeStream||activeStream.finished)return;
+    this.log('compaction_from_checkpoint',{from:found.from,source:found.source,later_items:found.later,chars:found.checkpoint.length});
+    Object.assign(this.record,{key:this.key,thread:body.__bridge_thread,kind:'compaction',subagent:!!body.__bridge_subagent,structured:false,started:true,inflight:false,stop:null});this.save();
+    this.stream.text(0,found.checkpoint);
+    this.completeStream();
+    this.releaseCompactedTurn();
   }
   // After a compaction in the middle of a turn, the desktop continues in a new
   // context window and never answers the old session's pending tool call, so
@@ -347,9 +450,10 @@ export class Session {
     fs.writeFileSync(file,JSON.stringify({mcpServers:{chatgpt:{type:'http',url:`${this.bridge.url}/mcp/${this.id}`,headers:{Authorization:`Bearer ${this.bridge.token}`}}}}),{mode:0o600});
     return file;
   }
-  // Claude Code compacts the conversation on a fork of the native session
-  // while the cache is still warm, as it does for an idle session of its own.
-  // The session itself does not change; the next turn decides which to resume.
+  // Claude writes the checkpoint a desktop compaction would ask for, on a fork
+  // of the native session while the cache is still warm. The session itself
+  // does not change. A turn after the cache has expired starts from the
+  // checkpoint, and the desktop's compaction that follows gets the same one.
   async idleCompact(candidate) {
     const r=this.record;
     const skip=reason=>this.log('idle_compaction_skipped',{reason});
@@ -358,57 +462,67 @@ export class Session {
     const read=file=>{try{return fs.readFileSync(path.join(this.bridge.stateDir,file),'utf8');}catch{return null;}};
     const model=this.bridge.models.get(r.model),prompt=read(`${this.id}.system.txt`),tools=r.toolSet?read(path.join('tool-sets',`${r.toolSet}.json`)):null;
     if(!model||!r.activeModel||r.effort===undefined||!prompt||digest(prompt)!==r.instructions||!tools)return skip('session_settings_unknown');
+    // The plan rejects every request until its limit resets.
+    if(this.bridge.auth.mode!=='api_key'&&planBlockedUntil(this.bridge,model)>Date.now())return skip('plan_limit');
+    const stop=r.stop;
     let finished;this.idleJob=new Promise(resolve=>{finished=resolve;});this.idleCancelled=false;
     const started=Date.now();
     try {
       this.tools=JSON.parse(tools);await this.setupMcp();
       const result=await this.runIdleCompaction(model,r);
-      if(r!==this.record||r.cacheAt!==candidate.cacheAt||r.inflight||this.child)return skip('session_changed');
-      r.idle={claudeId:result.claudeId,cacheAt:r.cacheAt,at:result.at,before:result.before,after:result.after};this.save();
-      this.log('idle_compacted',{before:result.before,after:result.after,idle_minutes:Math.round((started-r.cacheAt)/60000),ms:Date.now()-started,...result.usage});
+      if(r!==this.record||r.cacheAt!==candidate.cacheAt||r.stop!==stop||r.inflight&&!stop||this.child)return skip('session_changed');
+      r.idle={checkpoint:result.checkpoint,cacheAt:r.cacheAt,at:result.at,before:result.before,after:result.after,...(stop?{stopped:stop.reason}:{})};this.save();
+      this.log('idle_compacted',{before:result.before,after:result.after,idle_minutes:Math.round((started-r.cacheAt)/60000),ms:Date.now()-started,...(stop?{stopped:stop.reason}:{}),...result.usage});
     } catch(error) {this.log('idle_compaction_failed',{message:error.message.slice(0,300)});}
     finally {this.idleJob=null;this.idleChild=null;this.lastUsed=Date.now();finished();}
   }
+  // The request is the one a desktop compaction sends, so the checkpoint is
+  // the same. Claude Code's own /compact keeps the latest messages beside its
+  // summary, which the desktop's checkpoint cannot hold.
   runIdleCompaction(model,r) {
     if(this.idleCancelled)return Promise.reject(new Error('cancelled'));
     const systemFile=path.join(this.bridge.stateDir,`${this.id}.system.txt`);
-    // Without --disable-slash-commands, which turns /compact off. Neither
-    // flag changes the prompt, so the request reads the session's cache.
-    const args=[...claudeArgs(model.claude_model,r.effort,this.writeMcpConfig(),systemFile),'--resume',r.claudeId,'--fork-session'];
+    // The flags of a turn, so the request reads the session's cache.
+    const args=[...claudeArgs(model.claude_model,r.effort,this.writeMcpConfig(),systemFile),'--disable-slash-commands','--resume',r.claudeId,'--fork-session'];
     // An alias is pinned to the model the session last ran, whose cache this reads.
     const child=host.spawnClaude(this.bridge.claude,args,{cwd:this.bridge.claudeCwd,env:claudeEnv(this.bridge,r.activeModel),stdio:['pipe','pipe','pipe']});
     this.idleChild=child;
     return new Promise((resolve,reject)=>{
-      let claudeId=null,boundary=null,at=null,ok=false,problem='',stderr='',usage=null;
+      let at=null,ok=false,problem='',stderr='',usage=null,message,text='';
       const timer=setTimeout(()=>{problem='timed out';host.stopClaude(child,'SIGTERM');},IDLE_COMPACT_TIMEOUT_MS);timer.unref();
       createInterface({input:child.stdout}).on('line',line=>{
         let m;try{m=JSON.parse(line);}catch{return;}
-        claudeId??=m.session_id??null;
-        if(m.type==='system'&&m.subtype==='init'&&m.model!==r.activeModel){problem=`Claude Code started ${m.model} instead of ${r.activeModel}.`;host.stopClaude(child,'SIGTERM');}
-        if(m.type==='system'&&m.subtype==='status'&&m.status==='compacting')at??=Date.now();
-        if(m.type==='system'&&m.subtype==='compact_boundary')boundary=m.compact_metadata??{};
-        // Claude Code answers in text only when it did not run the command.
-        if(m.type==='assistant')problem+=(m.message?.content??[]).map(c=>c.text??'').join('');
+        if(m.type==='rate_limit_event'&&this.bridge.auth.mode!=='api_key')this.notePlanUse(m.rate_limit_info,model);
+        if(m.type==='system'&&m.subtype==='init') {
+          if(m.model!==r.activeModel){problem=`Claude Code started ${m.model} instead of ${r.activeModel}.`;host.stopClaude(child,'SIGTERM');}
+          // Claude Code sends the request, which reads the cache, right after init.
+          at??=Date.now();
+        }
+        // Only the last message is the checkpoint. Claude Code sends each block of a message as its own event.
+        if(m.type==='assistant'&&m.message?.model!=='<synthetic>') {
+          if(m.message?.id!==message){message=m.message?.id;text='';}
+          text+=(m.message?.content??[]).filter(c=>c.type==='text').map(c=>c.text).join('');
+        }
         if(m.type==='result') {
           const models=Object.keys(m.modelUsage??{});
           if(models.some(x=>x!==r.activeModel&&!(r.ranModels??[]).includes(x)))problem=`Unexpected model usage: ${models.join(', ')}`;
-          usage=usageSince(nativeUsage(m.modelUsage?.[r.activeModel]),r.nativeUsage);
+          usage=usageSince(nativeUsage(m.modelUsage?.[r.activeModel]),usageBy(r)[r.activeModel]);
           if(m.is_error)problem||=String(m.errors?.join(' ')||m.result||'Claude Code reported an error.');
-          ok=!m.is_error&&!!boundary&&!problem;child.stdin.end();
+          if(!m.is_error&&!text.trim())problem||='Claude returned an empty checkpoint.';
+          ok=!m.is_error&&!problem;child.stdin.end();
         }
       });
       child.stderr.on('data',chunk=>{stderr=(stderr+chunk.toString()).slice(-2000);});
       child.on('error',error=>{clearTimeout(timer);reject(error);});
       child.on('close',(code,signal)=>{
         clearTimeout(timer);
-        try {
-          if(ok&&boundary&&claudeId&&claudeId!==r.claudeId)resolve({claudeId,at:at??Date.now(),before:boundary.pre_tokens??null,after:boundary.post_tokens??null,usage});
-          else reject(new Error(this.idleCancelled?'cancelled':problem||stderr.trim()||`Claude Code exited (${code??signal}) without compacting.`));
-        } catch(error){reject(error);}
+        if(ok)resolve({checkpoint:text.trim(),at:at??Date.now(),before:r.contextTokens??null,after:Math.ceil(text.trim().length/4),usage});
+        else reject(new Error(this.idleCancelled?'cancelled':problem||stderr.trim()||`Claude Code exited (${code??signal}) without a checkpoint.`));
       });
       child.stdin.on('error',()=>{});
-      // Not client_composed: this one is a command.
-      child.stdin.write(JSON.stringify({type:'user',uuid:randomUUID(),message:{role:'user',content:'/compact'},parent_tool_use_id:null})+'\n');
+      // A stopped turn gets the note a desktop compaction of it gets.
+      const content=[...(r.stop?stoppedTurnNote([],r.stop):[]),{type:'text',text:COMPACTION_REQUEST}];
+      child.stdin.write(JSON.stringify({type:'user',uuid:randomUUID(),client_composed:true,message:{role:'user',content},session_id:r.claudeId,parent_tool_use_id:null})+'\n');
     });
   }
   cancelIdle() {this.idleCancelled=true;if(this.idleChild)host.stopClaude(this.idleChild,'SIGTERM');}
@@ -472,7 +586,7 @@ export class Session {
     // ChatGPT sign-in from this request, kept in memory only.
     const searching=body.__bridge_search;
     if(searching)this.searchAuth={...searching,context:searchContext(body.input)};
-    const webSearch=searching?'bridge':this.bridge.webSearch&&offersWebSearch(body.tools)?'host':false;
+    const webSearch=searching?'bridge':this.bridge.webSearch&&!body.__bridge_picker?'host':false;
     let name=label(),prompt=systemPrompt(body,{name,webSearch});
     if(this.child&&this.record.instructions!==digest(prompt)){await this.reset('instructions_changed');name=label();prompt=systemPrompt(body,{name,webSearch});}
     // Stop during host tool execution has no open model HTTP stream to abort.
@@ -538,12 +652,17 @@ export class Session {
   // Starts Claude Code for the request's turn.
   async launch(context) {
     const {body,originalInput,model,name,prompt,activeStream}=context;
+    this.completionNudged=false;
     this.turnKey=body.__bridge_turn_key;
-    // A fork that no longer fits the model's window is not tried again: the
-    // checkpoint is written from a replay of the transcript that fits.
-    let fork=body.__bridge_compaction&&!context.forkTooLong&&!this.record.started&&body.__bridge_turn_key?await this.compactionFork(originalInput,body.__bridge_turn_key):null;
+    // A fork that no longer fits the model's window, or whose session is gone,
+    // is not tried again: the checkpoint is written from a replay of the
+    // transcript that fits.
+    let fork=body.__bridge_compaction&&!context.noFork&&!this.record.started&&body.__bridge_turn_key?await this.compactionFork(originalInput,body.__bridge_turn_key):null;
     if(fork?.reason){this.log('compaction_import',{reason:fork.reason});fork=null;}
+    if(fork?.checkpoint)return this.answerFromCheckpoint(context,fork);
     if(fork){this.tools=fork.tools;this.log('compaction_fork',{from:fork.from,extra_items:fork.extra.length,cold:fork.cold,stopped:fork.stopped?.reason??null,...(fork.idle?{idle_summary:true}:{})});}
+    if(!body.__bridge_compaction&&(this.compactFirst(context)||this.compactBeforeRebuild(context)))return;
+    delete this.record.lost;
     await this.setupMcp();
     const users=body.input.filter(isIncoming);
     const key=inputKey;
@@ -585,52 +704,82 @@ export class Session {
     const systemFile=path.join(this.bridge.stateDir,`${this.id}.system.txt`);
     fs.writeFileSync(systemFile,fork?.prompt??prompt,{mode:0o600});
     const mcpFile=this.writeMcpConfig();
-    this.record.instructions=digest(fork?.prompt??prompt);this.record.effort=effort;this.record.model=runModel.slug;
+    // Once per bridge run for each distinct prompt.
+    const promptKey=digest(fork?.prompt??prompt);
+    if(!this.bridge.loudSeen?.has(promptKey)){
+      (this.bridge.loudSeen??=new Set()).add(promptKey);
+      const loud=loudLines(fork?.prompt??prompt);
+      if(loud.length)this.log('prompt_loud',{count:loud.length,lines:loud.slice(0,5)});
+    }
+    this.record.instructions=promptKey;this.record.effort=effort;this.record.model=runModel.slug;
     this.schema=outputSchema(body);
     // Claude Code 2.1.300 resumes at a given entry and drops what follows. It
     // refuses when the dropped part holds anything but the named turn, such as
     // a queued message or another turn.
     const truncate=this.truncate;this.truncate=null;
-    // A summary written while the thread was idle replaces the conversation
+    // A checkpoint written while the thread was idle replaces the conversation
     // only once the cache it was written from has expired. Until then the
     // full conversation costs no more to resume. Another model cannot read
-    // that cache, so its turn starts from the summary at once: a chat that
+    // that cache, so its turn starts from the checkpoint at once: a chat that
     // changed model 55 minutes after its summary wrote 270k tokens again.
-    const idle=!fork&&this.record.idle;let summary=null;
+    const idle=!fork&&this.record.idle;let fromCheckpoint=false;
     if(idle) {
       delete this.record.idle;
-      const cacheLost=!!previous&&previous!==runModel.slug;
-      const reason=this.resumeItems||truncate||!this.record.started||idle.cacheAt!==this.record.cacheAt?'session_changed':!cacheLost&&Date.now()-idle.at<=CACHE_TTL_MS?'cache_warm':null;
+      // An alias that moved to a new release is another model too.
+      const now=this.bridge.resolvedModels.get(runModel.slug);
+      const cacheLost=previous&&previous!==runModel.slug||now&&this.record.activeModel&&now!==this.record.activeModel?'model':null;
+      // A stopped turn resumes after a checkpoint written where it stopped.
+      const stoppedHere=!!this.resumeItems&&!!this.record.stop?.cacheAt&&this.record.stop.cacheAt===idle.cacheAt&&!!idle.checkpoint;
+      const reason=this.resumeItems&&!stoppedHere||truncate||!this.record.started||idle.cacheAt!==this.record.cacheAt?'session_changed':!cacheLost&&Date.now()-idle.at<=CACHE_TTL_MS?'cache_warm':null;
+      // compact_first_ignored: the desktop answered the call from compactFirst without compacting.
+      const used=()=>this.log('idle_compaction_used',{before:idle.before,after:idle.after,idle_minutes:Math.round((Date.now()-idle.cacheAt)/60000),...(cacheLost?{cache_lost:cacheLost}:{}),...(idle.checkpoint?{}:{summary:'claude_code'}),...(stoppedHere?{stopped:this.record.stop.reason}:{}),...(body.__bridge_checkpoint_asked?{compact_first_ignored:true}:{})});
       if(reason)this.log('idle_compaction_discarded',{reason});
-      else {
-        summary=idle;this.record.claudeId=idle.claudeId;this.record.turnEnd=null;
-        // The desktop's transcript still holds what the summary replaced.
+      else if(!idle.checkpoint) {
+        // A summary from Claude Code's /compact, written before 0.3.35: the
+        // turn resumes it, and the desktop's transcript still holds what it
+        // replaced, which the reported size counts.
+        this.record.claudeId=idle.claudeId;this.record.turnEnd=null;
         this.record.summarized=(this.record.summarized??0)+Math.max(0,(idle.before??0)-(idle.after??0));
-        this.log('idle_compaction_used',{before:idle.before,after:idle.after,idle_minutes:Math.round((Date.now()-idle.cacheAt)/60000),...(cacheLost?{cache_lost:'model'}:{})});
+        used();
+      } else {
+        // The turn runs in a new native session that starts from the
+        // checkpoint. The desktop's transcript still holds everything the
+        // checkpoint replaced, so the desktop is told it is full and compacts
+        // at its next request, and that compaction gets the same checkpoint.
+        // The desktop then shows the compaction, and its count of the chat
+        // and Claude's agree again.
+        fromCheckpoint=true;
+        this.record.compactDue={history:this.record.history,checkpoint:idle.checkpoint};
+        this.record.claudeId=randomUUID();this.record.turnEnd=null;this.record.ranModels=[];this.record.nativeUsageBy={};delete this.record.nativeUsage;
+        input=[{type:'text',text:checkpointPrompt(idle.checkpoint)},...input];
+        used();
       }
     }
     const args=[...claudeArgs(runModel.claude_model,effort,mcpFile,systemFile),'--include-partial-messages','--disable-slash-commands',
       ...(this.schema?['--json-schema',JSON.stringify(this.schema)]:[]),
-      ...(fork?['--resume',fork.claudeId,'--fork-session']:[this.record.started||this.resumeItems?'--resume':'--session-id',this.record.claudeId]),
+      ...(fork?['--resume',fork.claudeId,'--fork-session']:[(this.record.started||this.resumeItems)&&!fromCheckpoint?'--resume':'--session-id',this.record.claudeId]),
       ...(truncate?['--resume-session-at',truncate.at,'--resume-drops-turn',truncate.prompt]:[])];
-    // Once Claude Code has reported the model an alias starts, every internal
-    // model choice is pinned to it, so one model does all the work.
-    const env=claudeEnv(this.bridge,this.bridge.resolvedModels.get(runModel.slug)??(runModel.family?null:runModel.claude_model));
+    // Once Claude Code has reported the model an alias starts, the other
+    // internal model choices are pinned to it, so one model does all the work.
+    // A fork that reads a warm cache runs the exact model that wrote it.
+    const warm=fork&&!fork.cold?fork.activeModel:null;
+    const env=claudeEnv(this.bridge,warm??this.bridge.resolvedModels.get(runModel.slug)??(runModel.family?null:runModel.claude_model),warm?null:runModel.family);
     // Nothing reads a fork's cache afterwards. Once the session's own cache
     // has expired, writing one costs twice the plain input price for the whole
     // conversation, 441k tokens in one compaction of an idle thread.
     // A checkpoint written from a replay runs in a session of its own that
     // has one request.
-    if(fork?.cold||body.__bridge_compaction&&!fork)env.DISABLE_PROMPT_CACHING='1';
+    // A guess at the user's next message runs once.
+    if(fork?.cold||body.__bridge_compaction&&!fork||body.__bridge_prediction)env.DISABLE_PROMPT_CACHING='1';
     if(this.stream!==activeStream)return;
     // Claude Code carries a session's usage totals across --resume and forks,
     // so models the session ran on before are expected in them.
-    if(fork)this.record.ranModels=[...new Set([...(this.record.ranModels??[]),...fork.ranModels])];
+    if(fork){this.record.ranModels=[...new Set([...(this.record.ranModels??[]),...fork.ranModels])];this.record.nativeUsageBy=fork.usage;}
     this.runModel=runModel;this.activeModel=null;this.label=name;
     this.child=host.spawnClaude(this.bridge.claude,args,{cwd:this.bridge.claudeCwd,env,stdio:['pipe','pipe','pipe']});
     this.stopping=false;
     const child=this.child;this.stderr='';this.nativeCalls=[];this.ready=false;this.forked=!!fork;
-    this.steers.clear();this.ack=null;this.deferredStop=null;this.lastAssistant=null;this.apiError=null;this.refusal=null;this.truncating=!!truncate;this.apiStarted=false;this.titleStalled=false;this.forkTooLong=false;
+    this.steers.clear();this.ack=null;this.deferredStop=null;this.lastAssistant=null;this.apiError=null;this.refusal=null;this.truncating=!!truncate;this.apiStarted=false;this.apiContext=null;this.planLimit=null;this.titleStalled=false;this.forkTooLong=false;
     // Where a withdrawn turn returns to: the end of the last completed turn.
     // A truncating resume keeps the same point.
     if(!truncate)this.record.settled=!fork&&this.record.started&&!this.record.inflight&&this.record.turnEnd?{history:this.record.history,at:this.record.turnEnd}:null;
@@ -638,12 +787,11 @@ export class Session {
     const promptId=randomUUID();this.record.prompt=fork?null:promptId;
     // Until a response completes, the native session has seen this request's input.
     if(!fork){this.record.history=historyStamp(originalInput);this.record.historyMarks=historyMarks(originalInput);this.record.historyWithoutCalls=null;}
-    Object.assign(this.record,{key:this.key,thread:body.__bridge_thread,kind:body.__bridge_compaction?'compaction':body.__bridge_kind,subagent:!!body.__bridge_subagent,structured:!!this.schema});
+    Object.assign(this.record,{key:this.key,thread:body.__bridge_thread,kind:body.__bridge_compaction?'compaction':body.__bridge_kind,subagent:!!body.__bridge_subagent,structured:!!this.schema,...(body.__bridge_prediction?{prediction:true}:{})});
     // Whether Claude has started any reply in this turn, across the runs that resume it.
     if(!fork&&!this.resumeItems)this.record.answered=false;
     this.record.delivered=[];this.record.stop=null;this.record.inflight=true;this.save();
-    this.log('claude_start',{model:runModel.slug,claude_model:runModel.claude_model,resume:!!(this.record.started||this.resumeItems),effort,auth:this.bridge.auth.mode});
-    if(summary){const i=this.stream.startText();this.stream.text(i,idleNotice(summary.before,summary.after));this.stream.finishText(i,false);}
+    this.log('claude_start',{model:runModel.slug,claude_model:runModel.claude_model,resume:!!(this.record.started||this.resumeItems)&&!fromCheckpoint,effort,auth:this.bridge.auth.mode,...(fromCheckpoint?{from_checkpoint:true}:{})});
     child.stderr.on('data',chunk=>{this.stderr=(this.stderr+chunk.toString()).slice(-4000);});
     createInterface({input:child.stdout}).on('line',line=>{
       try{this.onEvent(JSON.parse(line));}catch(error){this.fail(error.message);}
@@ -651,26 +799,30 @@ export class Session {
     child.on('error',e=>this.fail(e.message));
     this.childDone=new Promise(resolve=>child.once('close',(code,signal)=>{
       if(this.child===child)this.child=null;
+      // Claude Code no longer has the native session: this request rebuilds.
+      const lost=NO_SESSION.test(this.refusal??'')&&!this.ready&&!this.stopping&&this.stream===activeStream&&!activeStream.finished;
       // Claude Code refused to drop the withdrawn turn, or ended before init:
       // this request rebuilds instead.
-      const refused=!!truncate&&!this.ready&&!this.stopping&&this.stream===activeStream&&!activeStream.finished;
+      const refused=!lost&&!!truncate&&!this.ready&&!this.stopping&&this.stream===activeStream&&!activeStream.finished;
       // A title request the bridge stopped because no reply had started.
       const stalled=this.titleStalled&&this.stream===activeStream&&!activeStream.finished;
       // A compaction fork that did not fit the model's window.
       const tooLong=this.forkTooLong&&!this.stopping&&this.stream===activeStream&&!activeStream.finished;
       if(refused)this.log('withdrawn_turn_refused',{code,signal,message:(this.refusal||this.stderr).slice(0,300)});
-      else if(stalled||tooLong);
+      else if(stalled||tooLong||lost);
       else if(this.stream&&!this.stream.finished)this.fail(`Claude Code exited before completion (${code??signal}). ${this.stderr}`);
       // Claude Code exited on its own while the host ran a tool: 2 of 3 turns
       // cut off by a restart in the separate-window bridge's log, where the
       // restart signalled Claude Code 2.5 s before the bridge. It records the
       // waiting call as failed.
       else if(!this.stopping&&this.ready&&this.record.inflight&&this.nativeCalls.some(c=>c.emitted&&!c.tool.local&&!this.record.delivered?.includes(c.id)))this.saveStop(CLAUDE_EXITED);
-      this.log('claude_exit',{code,signal});
+      // An exit that is not clean also says whether the bridge asked for it and how Claude Code's stderr ended.
+      this.log('claude_exit',{code,signal,...(code||signal?{stopping:!!this.stopping,...(this.stderr.trim()?{stderr:this.stderr.trim().slice(-300)}:{})}:{})});
       this.exiting=null;this.lastUsed=Date.now();resolve();
       if(refused)this.relaunch(context);
+      if(lost){context.noFork=true;this.relaunch(context,'native_session_missing');}
       if(stalled)this.relaunch(context,'title_retry');
-      if(tooLong){context.forkTooLong=true;this.relaunch(context,'compaction_too_long');}
+      if(tooLong){context.noFork=true;this.relaunch(context,'compaction_too_long');}
     }));
     // The app waits 30 s for a chat's title and then keeps a title cut from
     // the first message. On November 20, 2026 two title requests in a row got
@@ -701,7 +853,7 @@ export class Session {
     const {imageCutoff,userImageCutoff,toolSet}=this.record;
     try {
       await this.reset(reason);
-      Object.assign(this.record,{imageCutoff,userImageCutoff,toolSet});
+      Object.assign(this.record,{imageCutoff,userImageCutoff,toolSet,...(reason==='native_session_missing'?{lost:true}:{})});this.save();
       if(this.stream===context.activeStream&&!context.activeStream.finished)await this.launch(context);
     } catch(error){if(this.stream===context.activeStream)this.fail(error.message);}
   }
@@ -720,15 +872,20 @@ export class Session {
       if(msg.state==='started')this.steers.delete(msg.command_uuid);
       return;
     }
-    // Claude Code refuses a truncating resume before init.
-    if(msg.type==='result'&&msg.is_error&&this.truncating&&!this.ready){this.refusal=String(msg.errors?.join(' ')||msg.result||'');this.child?.stdin.end();return;}
+    // Claude Code refuses a truncating resume, and one of a session it no
+    // longer has, before init.
+    if(msg.type==='result'&&msg.is_error&&!this.ready) {
+      const said=String(msg.errors?.join(' ')||msg.result||'');
+      if(this.truncating||NO_SESSION.test(said)){this.refusal=said;this.child?.stdin.end();return;}
+    }
     if(['assistant','stream_event','result'].includes(msg.type)&&!(msg.type==='result'&&msg.queued_turn_count>0)&&(!this.stream||this.stream.finished)) {
       this.fail('Claude advanced without an active desktop response. Recovering from the desktop transcript on the next request.');
       return;
     }
     if(msg.type==='system'&&msg.subtype==='init') {
       if(!startedModelMatches(this.runModel,msg.model))throw new Error(`Claude Code started ${msg.model} for ${this.runModel.display_name} (${this.runModel.claude_model}). The bridge does not switch models silently.`);
-      this.activeModel=msg.model;this.bridge.resolvedModels.set(this.runModel.slug,msg.model);this.bridge.modelStarted?.(this.runModel.slug,msg.model);
+      this.activeModel=msg.model;
+      if(!this.forked){this.bridge.resolvedModels.set(this.runModel.slug,msg.model);this.bridge.modelStarted?.(this.runModel.slug,msg.model);}
       const host=msg.mcp_servers?.find(x=>x.name==='chatgpt');
       if(this.tools.length && host?.status!=='connected')throw new Error('Claude could not connect to the desktop tool relay.');
       // Claude Code reports init only after it has recorded the turn's input.
@@ -739,7 +896,10 @@ export class Session {
     if(msg.type==='assistant') {
       if(msg.message.model!=='<synthetic>'&&msg.message.model!==this.activeModel)throw modelChanged(msg.message.model,this.activeModel);
       // Claude Code reports an API error as a synthetic message with the error's kind.
-      if(msg.message.model==='<synthetic>'&&msg.error)this.apiError=msg.error;
+      if(msg.message.model==='<synthetic>'&&msg.error) {
+        this.apiError=msg.error;
+        if(PLAN_LIMIT_ERRORS.has(msg.api_error))this.planLimit=msg.api_error_params?.rate_limit_info??{};
+      }
       else if(msg.uuid){this.lastAssistant=msg.uuid;this.record.answered=true;}
       for(const c of msg.message.content??[])if(c.type==='tool_use') {
         if(this.schema&&c.name==='StructuredOutput')continue;
@@ -767,7 +927,7 @@ export class Session {
       if(e.type==='message_start') {
         this.apiStarted=true;
         this.messageCount=(this.messageCount??0)+1;
-        this.currentText=null;this.stopReason=null;if(this.ack)this.ack.thinking='';this.thoughts=new Map();
+        this.currentText=null;this.stopReason=null;this.responseText='';if(this.ack)this.ack.thinking='';this.thoughts=new Map();
         // Only the last message of a compaction is the checkpoint.
         if(this.stream instanceof CompactionStream)this.stream.summary='';
         // The API reads or writes the prompt cache as the request starts.
@@ -775,6 +935,8 @@ export class Session {
         const u=e.message.usage??{};
         this.usage.input_tokens=(u.input_tokens??0)+(u.cache_read_input_tokens??0)+(u.cache_creation_input_tokens??0);
         this.usage.input_tokens_details={cached_tokens:u.cache_read_input_tokens??0};
+        // The size of the latest request, which a later response of the turn does not reset.
+        this.apiContext={input:this.usage.input_tokens,output:0};
         // One line for each request Claude Code sends to the API: the time to
         // the first token as Claude Code measured it, and what the request
         // read from and wrote to the prompt cache. cache_write_5m is the part
@@ -784,7 +946,7 @@ export class Session {
       }
       if(e.type==='content_block_start'&&e.content_block.type==='text') {
         this.currentText=this.stream.startText();this.textIndices.push(this.currentText);
-        if(e.content_block.text)this.stream.text(this.currentText,e.content_block.text);
+        if(e.content_block.text){this.stream.text(this.currentText,e.content_block.text);this.responseText+=e.content_block.text;}
       }
       if(e.type==='content_block_delta'&&e.delta.type==='thinking_delta'&&this.ack)this.ack.thinking+=e.delta.thinking;
       if(e.type==='content_block_start'&&e.content_block.type==='thinking')this.thoughts?.set(e.index,{text:e.content_block.thinking??'',signature:e.content_block.signature??''});
@@ -803,9 +965,9 @@ export class Session {
       }
       if(e.type==='content_block_delta'&&e.delta.type==='text_delta') {
         if(this.currentText==null){this.currentText=this.stream.startText();this.textIndices.push(this.currentText);}
-        this.stream.text(this.currentText,e.delta.text);
+        this.stream.text(this.currentText,e.delta.text);this.responseText+=e.delta.text;
       }
-      if(e.type==='message_delta') {this.stopReason=e.delta.stop_reason;this.usage.output_tokens=e.usage?.output_tokens??0;}
+      if(e.type==='message_delta') {this.stopReason=e.delta.stop_reason;this.usage.output_tokens=e.usage?.output_tokens??0;if(this.apiContext)this.apiContext.output=this.usage.output_tokens;}
       if(e.type==='message_stop') {
         const calls=this.nativeCalls.filter(x=>!x.emitted);
         // A search the bridge runs is a tool call too, though not the host's.
@@ -829,6 +991,7 @@ export class Session {
     if(msg.type==='result') {
       // Answers were already checked message by message. Other usage would be
       // Claude Code background work, which the pins above normally prevent.
+      const ranBefore=!!this.record.ranModels?.includes(this.activeModel);
       const others=Object.keys(msg.modelUsage??{}).filter(x=>x!==this.activeModel&&!this.record.ranModels?.includes(x));
       if(others.length)this.log('other_model_usage',{models:others});
       if(this.activeModel)this.record.ranModels=[...new Set([...(this.record.ranModels??[]),this.activeModel])];
@@ -848,6 +1011,7 @@ export class Session {
           const child=this.child;this.exiting=this.childDone;child.stdin.end();this.reap(child);
           return;
         }
+        if(this.planLimit&&this.bridge.auth.mode!=='api_key')notePlanBlock(this.bridge,this.runModel,this.planLimit);
         if(isSafetyFlag(said)&&!(this.stream instanceof CompactionStream)) {
           this.log('safety_flag',{model:this.runModel.slug});
           throw new Error(safetyFlagNote(this.runModel,this.bridge.models,said));
@@ -856,18 +1020,27 @@ export class Session {
       }
       if(msg.permission_denials?.length)throw new Error('Claude tool relay permission denied.');
       if(msg.queued_turn_count>0){this.log('queued_user_turn',{count:msg.queued_turn_count});return;}
+      // Claude ended the turn on the browser tool's completion line alone, so
+      // the user has no reply. Claude Code takes the note as the next turn in
+      // the same process, and the desktop's response stays open for it.
+      if(!this.completionNudged&&!this.schema&&this.stream&&!this.stream.finished&&!(this.stream instanceof CompactionStream)&&this.stopReason==='end_turn'&&COMPLETION_ONLY.test(this.responseText??'')&&this.child?.stdin.writable) {
+        this.completionNudged=true;this.log('completion_line_continued',{});
+        this.child.stdin.write(JSON.stringify({type:'user',uuid:randomUUID(),client_composed:true,message:{role:'user',content:[{type:'text',text:COMPLETION_CONTINUE_NOTE}]},session_id:this.record.claudeId,parent_tool_use_id:null})+'\n');
+        return;
+      }
       if(this.schema) {
         if(msg.structured_output===undefined)throw new Error('Claude did not return the requested structured output.');
         const i=this.stream.startText();this.stream.text(i,JSON.stringify(msg.structured_output));this.stream.finishText(i,true);
       }
       // What this turn used: a resumed session reports its usage since it began,
-      // for each model. After a change of model the earlier total is another model's.
+      // for each model that ran.
       const total=nativeUsage(msg.modelUsage?.[this.activeModel]);
-      const used=usageSince(total,!this.record.started?{cache_read:0,cache_write:0,input:0,output:0}:this.record.activeModel===this.activeModel?this.record.nativeUsage:null);
+      const totals=usageBy(this.record);
+      const used=usageSince(total,totals[this.activeModel]??(ranBefore?null:ZERO_USAGE));
       this.record.started=true;this.record.inflight=false;this.record.seen=this.pendingSeen;this.record.turnEnd=this.lastAssistant;
       this.record.contextTokens=this.usage.input_tokens+this.usage.output_tokens;this.record.cacheAt=this.cacheAt??Date.now();
       // An idle compaction runs this model again, so it reads this turn's cache.
-      this.record.activeModel=this.activeModel;this.record.nativeUsage=total;this.save();
+      this.record.activeModel=this.activeModel;this.record.nativeUsageBy={...totals,...(total?{[this.activeModel]:total}:{})};delete this.record.nativeUsage;this.save();
       this.bridge.idle?.note(this);this.log('turn_complete',{model:this.activeModel,context_window:msg.modelUsage?.[this.activeModel]?.contextWindow,...(Object.keys(used).length?{usage:used}:{})});
       const compacted=this.stream instanceof CompactionStream&&!!this.stream.summary.trim();
       this.completeStream();
@@ -881,8 +1054,11 @@ export class Session {
   }
   // Claude Code reports the plan's limits after each request. The log gets a
   // line when a window's use moves by a whole percent or its status changes.
-  notePlanUse(info) {
+  // A rejected request blocks the subscription, and an allowed one lifts that.
+  notePlanUse(info,model=this.runModel) {
     if(!info||typeof info!=='object')return;
+    if(model&&info.status==='rejected')notePlanBlock(this.bridge,model,info);
+    else if(model&&info.status){this.bridge.planBlocks.delete('*');this.bridge.planBlocks.delete(model.claude_model);}
     const windows={};
     for(const [name,w] of Object.entries(info.unifiedWindows??{}))if(typeof w?.utilization==='number')windows[name]={used:Math.round(w.utilization*100),resets:w.resetsAt??null,status:w.status??null};
     const now={status:info.status??null,windows,at:Date.now()};const last=this.bridge.planUse;
@@ -917,9 +1093,13 @@ export class Session {
     this.record.lastReplyAt=Date.now();this.save();
     // The desktop compacts a thread from the size reported here. Its
     // transcript still holds the turns an idle summary replaced in the native
-    // session, and a rebuild replays them, so they count.
-    const summarized=this.stream instanceof CompactionStream?0:this.record.summarized??0;
+    // session before 0.3.35, and a rebuild replays them, so they count. A turn
+    // that started from an idle checkpoint reports the desktop's limit, so the
+    // desktop compacts at its next request.
+    const compacting=this.stream instanceof CompactionStream;
+    const summarized=compacting?0:this.record.summarized??0;
     const usage={...this.usage,input_tokens:this.usage.input_tokens+summarized};
+    if(!compacting&&this.record.compactDue&&this.runModel)usage.input_tokens=Math.max(usage.input_tokens,compactLimit(this.runModel)+1);
     usage.total_tokens=usage.input_tokens+usage.output_tokens;this.stream?.complete(usage);
     this.releaseResponse();
   }
@@ -949,7 +1129,15 @@ export class Session {
   // a mid-turn message Claude Code had not yet queued is sent again on resume.
   saveStop(reason,{unseen=[...this.queued.values()].flatMap(q=>q.keys),replied=!!this.stream,...detail}={}) {
     const sent=this.nativeCalls.filter(c=>c.emitted&&!c.tool.local&&!this.record.delivered?.includes(c.id)).length;
-    this.record.stop={reason,seen:this.pendingSeen.filter(k=>!unseen.includes(k)),sent,answered:this.record.answered!==false,...detail};if(replied)this.record.lastReplyAt=Date.now();this.save();
+    // A turn stopped after it reached the API can be compacted while idle, at
+    // the size and cache time of its last request.
+    const cacheAt=this.apiStarted&&this.cacheAt&&!(this.stream instanceof CompactionStream)?this.cacheAt:null;
+    this.record.stop={reason,seen:this.pendingSeen.filter(k=>!unseen.includes(k)),sent,answered:this.record.answered!==false,...(cacheAt?{cacheAt,at:Date.now()}:{}),...detail};if(replied)this.record.lastReplyAt=Date.now();
+    // An idle compaction runs the model that wrote the cache. The totals of the
+    // model that ran before are kept under its own id.
+    if(cacheAt)Object.assign(this.record,{nativeUsageBy:usageBy(this.record),nativeUsage:undefined,activeModel:this.activeModel??this.record.activeModel,cacheAt,contextTokens:(this.apiContext?.input??0)+(this.apiContext?.output??0)});
+    this.save();
+    if(cacheAt)this.bridge.idle?.note(this);
   }
   abortSearches() {this.searchAbort?.abort();this.searchAbort=null;}
   cancel(reason) {

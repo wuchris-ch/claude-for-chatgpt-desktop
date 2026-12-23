@@ -133,16 +133,18 @@ X-Claude-Bridge-Key = "${token}"
     const l=await old.turn(legacy.thread.id,'Reply with the single word legacy-provider-ok.');
     check(name+': a chat on the claude_bridge provider',l.status==='completed'&&l.text.includes('legacy-provider-ok')&&requests().at(-1).app_provider===false,l.text.slice(0,120));
     await stop(old);
-    // That runtime resumes a chat only on the provider the window selects, so
-    // it refuses the claude_bridge chat until the installer moves it, with the
-    // runtime still running as the app would be.
+    // Runtimes from 0.166 to at least 0.166.0-alpha.6 resume a chat only on
+    // the provider the window selects, and refuse the claude_bridge chat until
+    // the installer moves it. 0.179.0 resumes it as it is.
     fs.writeFileSync(configPath,config);
     second=runtime(home,work);await second.ready;
-    const refused=await second.call('thread/resume',{threadId:legacy.thread.id,excludeTurns:true}).then(()=>null,error=>error.message);
-    check(name+': before the move, the claude_bridge chat is refused',/modelProviderMismatch/.test(refused??''),String(refused).slice(0,200));
+    const before=await second.call('thread/resume',{threadId:legacy.thread.id,excludeTurns:true}).then(()=>'resumed',error=>error.message);
+    check(name+': before the move, the claude_bridge chat is resumed or refused by name',before==='resumed'||/modelProviderMismatch/.test(before),String(before).slice(0,200));
+    await stop(second);
     const moved=execFileSync('python3',['-I','-c','import sys;sys.path.insert(0,sys.argv[1]);from sync_runtime import follow_window_provider;print(follow_window_provider(sys.argv[2],sys.argv[3],int(sys.argv[4])))',
       path.join(ROOT,'scripts'),home,token,new URL(b.url).port],{encoding:'utf8'}).trim();
     check(name+': the installer moves the claude_bridge chat to the app provider',moved==='1',`moved ${moved}`);
+    second=runtime(home,work);await second.ready;
     await second.call('thread/resume',{threadId:legacy.thread.id,excludeTurns:true});
     const r1=await second.turn(legacy.thread.id,'Reply with the single word resumed-legacy-ok.');
     check(name+': the moved chat resumes on the app provider',r1.status==='completed'&&r1.text.includes('resumed-legacy-ok')&&requests().at(-1).app_provider===true,r1.text.slice(0,120));

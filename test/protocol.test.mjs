@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import {PROMPT_REWRITES, withoutRepeatedSwitch, isAgentsRefresh, AGENTS_REFRESH_NOTE, GOAL_AUDIT_TEXT, calmGoal, configurationText, goalToolNote, isSessionsNote, steerItems, loudLines, searchConnectorRemoved, SEARCH_STAYS_NOTE, searchToolName} from '../src/protocol.mjs';
 import {mergeText, historyMarks, historyDifference, thinkingKind, visualizeLine, VisualizeLines, CompletionLines, fitReplay, replayEstimate, REPLAY_BUDGET, normalizeTools, contentBlocks, mcpResult, ResponseStream, userInput, replayImageNote, asPrompt, steeringPrompt, STEERING_NOTE, userTurn, elapsed, timeNote, newNotes, afterStop, afterWithdrawn, API_FAILED, CLAUDE_EXITED, stoppedTurnNote, resumeAfterStop, inputKey, historyStamp, extendsHistory, systemPrompt, isIncoming, sealCheckpoint, openCheckpoint, APPLY_PATCH_GUIDE, EXEC_STRING_NOTE, EXEC_OUTPUT_NOTE, KEEPALIVE_MS} from '../src/protocol.mjs';
 
 test('freeform tools preserve multiline JavaScript without JSON coercion',()=>{
@@ -74,10 +75,11 @@ test('system prompt corrects Codex identity and working directory for either too
  assert.match(code,/^# Personality\n\nYou are curious\.\n\ndev rule\n\n/);
  assert.match(code,/\n\nYou are Claude Sonnet, the main assistant\./);
  // Since October 9, 2026 the base prompt arrives as a developer message with empty instructions.
- const moved=systemPrompt({instructions:'',input:[{type:'message',role:'developer',content:'You are Claude Opus 5.6, running as the main assistant.\n\n# Personality\n\nAs Codex, you are curious.'},{type:'message',role:'developer',content:'dev rule'}]},{name:'Claude Opus 5.6'});
- assert.match(moved,/^You are Claude Opus 5\.6, running as the main assistant\.\n\n# Personality\n\nYou are curious\.\n\ndev rule\n\nYou are Claude Opus 5\.6, the main assistant\./);
+ const moved=systemPrompt({instructions:'',input:[{type:'message',role:'developer',content:'You are Claude Opus 5.5, running as the main assistant.\n\n# Personality\n\nAs Codex, you are curious.'},{type:'message',role:'developer',content:'dev rule'}]},{name:'Claude Opus 5.5'});
+ assert.match(moved,/^You are Claude Opus 5\.5, running as the main assistant\.\n\n# Personality\n\nYou are curious\.\n\ndev rule\n\nYou are Claude Opus 5\.5, the main assistant\./);
  assert.doesNotMatch(moved,/As Codex/);
- assert.match(code,/inside exec as tools\.web__run/);
+ // This exec documents neither search tool, so the prompt names none.
+ assert.match(code,/look inside exec for a tool in ALL_TOOLS whose name ends in web_run/);assert.doesNotMatch(code,/Web search is available/);
  assert.match(code,/exec_command and apply_patch are not top-level tools here\. Call them only from exec JavaScript as tools\.<name>, for example await tools\.exec_command/);
  assert.doesNotMatch(systemPrompt({...body,tools:[{type:'custom',name:'exec'}]},options),/not top-level tools/);
  // Every tool the exec description documents is nested, including the desktop's
@@ -92,7 +94,7 @@ test('system prompt corrects Codex identity and working directory for either too
  assert.doesNotMatch(code,/automation_id/);
  assert.match(code,/Ignore it: the working directory is the cwd in <environment_context>/);
  assert.match(code,/refuses any shell command containing rm -f or rm -rf/);
- assert.match(code,/render its pages to images in a new temporary directory/);assert.match(code,/mktemp -d/);assert.match(code,/killed when the shell command returns/);
+ assert.match(code,/When those may matter, render the pages to images in a new temporary directory/);assert.match(code,/mktemp -d/);assert.match(code,/killed when the shell command returns/);
  const direct=systemPrompt({...body,tools:[{type:'function',name:'exec_command'},{type:'function',name:'web_run'}]},options);
  assert.match(direct,/Web search is the web_run tool/);
  assert.doesNotMatch(direct,/no top-level web_run/);assert.doesNotMatch(direct,/not top-level tools/);
@@ -428,6 +430,11 @@ test('a line that is the browser completion directive becomes a commentary messa
   [`\n\n  ${D}  \nDone.`,true,[['commentary',D],['final_answer','Done.']]],
   // The directive alone ends the turn with no answer text.
   [D,true,[['commentary',D]]],
+  // The answer right after the closing brace, on the same line: November 28, 2026.
+  [`${D}Both replies are posted.\nThe thread is open.`,true,[['commentary',D],['final_answer','Both replies are posted.\nThe thread is open.']]],
+  [`${D}  Both replies are posted.`,true,[['commentary',D],['final_answer','Both replies are posted.']]],
+  ['::browser-complete{title="Fixed a}b"}Done.',true,[['commentary','::browser-complete{title="Fixed a}b"}'],['final_answer','Done.']]],
+  [`Saved.\n${D}Done.`,true,[['commentary','Saved.\n'],['commentary',D],['final_answer','Done.']]],
   // Not the whole line, in a code block, or not the directive: the text stays as written.
   [`See ${D} here.`,true,[['final_answer',`See ${D} here.`]]],
   [`The line is:\n\n\`\`\`\n${D}\n\`\`\`\nDone.`,true,[['final_answer',`The line is:\n\n\`\`\`\n${D}\n\`\`\`\nDone.`]]],
@@ -481,6 +488,167 @@ test('a replay over the budget leaves out the oldest tool outputs, then whole it
  // A result is not left without its call, and the newest item always stays.
  const pair=fitReplay([user('Start.','u1'),said(big),call(1),result(1,'ok'),user('Continue.','u2')],10);
  assert.deepEqual(pair.items.map(x=>x.role??x.type),['user','developer','user']);assert.equal(pair.dropped,3);
+});
+
+test('a replay leaves long call inputs out before whole items, and a checkpoint stays',()=>{
+ const user=(text,id)=>({type:'message',id,role:'user',content:[{type:'input_text',text}]});
+ const said=text=>({type:'message',role:'assistant',content:[{type:'output_text',text}]});
+ const checkpoint=user('<context_checkpoint>\nThe earlier work, MARMOT.\n</context_checkpoint>\nContinue the existing task from this checkpoint.','cp');
+ const script={type:'custom_tool_call',call_id:'k1',name:'exec',input:'s'.repeat(10000)};
+ const short={type:'function_call',call_id:'k2',name:'lookup',arguments:'{"dock":3}'};
+ const items=[user('Start.','u1'),said('o'.repeat(6000)),checkpoint,script,{type:'custom_tool_call_output',call_id:'k1',output:'ok'},short,{type:'function_call_output',call_id:'k2',output:'ok'},said('Recent.'),user('Newest.','u2')];
+ // Just over: the script's input goes and every item stays.
+ const one=fitReplay(items,replayEstimate(items)-1000);
+ assert.deepEqual([one.outputs,one.dropped],[1,0]);
+ assert.equal(one.items[3].input,"[The host left this call's input out of the replay to fit the context window: 10000 characters.]");
+ assert.equal(one.items[3].call_id,'k1');assert.equal(one.items[5],short);assert.equal(items[3].input.length,10000);
+ // Far over: items go oldest first, but the checkpoint and the newest item stay, with a note for each run.
+ const tight=fitReplay(items,60);
+ assert.ok(tight.items.includes(checkpoint));assert.equal(tight.items.at(-1),items.at(-1));assert.equal(tight.items[0],items[0]);
+ const notes=tight.items.filter(x=>x.role==='developer').map(x=>Number(x.content[0].text.match(/left (\d+) earlier items/)[1]));
+ assert.equal(notes.length,2);assert.equal(notes.reduce((a,b)=>a+b,0),tight.dropped);
+ assert.equal(tight.items[2],checkpoint);
+ // A result is still not left without its call.
+ const ids=new Set(tight.items.filter(x=>x.call_id&&!x.type.endsWith('_output')).map(x=>x.call_id));
+ assert.ok(tight.items.filter(x=>x.type.endsWith('_output')).every(x=>ids.has(x.call_id)));
+});
+
+test('the base prompt keeps its rules at normal volume and drops the 60-second commentary schedule',()=>{
+ const base=['You MUST complete the work that is already authorized and necessary to make the proposed action concrete.',
+  'The user gets very frustrated when you stop and ask for confirmation or permission, so make sure to explicitly explain why you need the confirmation (for example, a SKILL.md).',
+  'The following instructions are critical for you to be an effective collaborator, so follow them carefully. You should infer the user\'s intent.',
+  'If the user\'s request requires calling tools, start with a message in the `commentary` channel. The user appreciates consistent, frequent communication during your turn, and should not be left without a commentary update for more than 60 seconds during ongoing work.',
+  'Do NOT send user facing questions in intermediate commentary messages. Do NOT put a final response in the commentary channel. The final answer must always be fully self-contained.',
+  'During ongoing work, aim to send a brief commentary update roughly every 60 seconds. Send the update at a natural time after the step you are working on. Then carry on with the task.',
+  'Do NOT send user-facing questions in intermediate commentary messages.',
+  'Disclosure in commentary alone is not enough. You MUST repeat any such disclosures in the final answer.'].join('\n\n');
+ const prompt=systemPrompt({instructions:base,input:[]},{name:'Claude Opus'});
+ assert.doesNotMatch(prompt,/MUST|very frustrated|critical for you|Do NOT|60 seconds/);
+ assert.deepEqual(loudLines(prompt),[]);
+ assert.deepEqual(loudLines('Fine line.\nYou MUST always cite.\nAim to update roughly every 60 seconds.').length,2);
+ for(const [,to] of PROMPT_REWRITES)assert.ok(prompt.includes(to),to);
+ assert.match(prompt,/start with a message in the `commentary` channel\. After that, post a short commentary update when you learn something that changes the picture/);
+ // A desktop that rewords a line keeps its own text.
+ assert.match(systemPrompt({instructions:'You MUST always cite.',input:[]},{name:'Claude Opus'}),/^You MUST always cite\./);
+});
+// The desktop's own base prompt, as the launcher last saved it on this Mac.
+// The pairs above are examples, and they passed for four days after the
+// desktop reworded its prompt on December 12, 2026. This runs the rewrites on
+// the real text, and skips where the runtime is not installed.
+test('the desktop base prompt on this Mac still matches the rewrites and leaves no loud line',t=>{
+ const file=path.join(os.homedir(),'Library','Application Support','Claude for ChatGPT Desktop','codex','bridge-model-template.json');
+ if(!fs.existsSync(file))return t.skip('no installed runtime on this machine');
+ const base=JSON.parse(fs.readFileSync(file,'utf8')).model_messages?.instructions_template;
+ if(typeof base!=='string'||!base.trim())return t.skip('the saved template holds no base prompt');
+ const active=PROMPT_REWRITES.filter(([from])=>base.includes(from));
+ assert.equal(active.length,4,`The desktop reworded its base prompt: ${active.length} of the 4 rewrites for the current text still match. Compare PROMPT_REWRITES with ${file}.`);
+ const prompt=systemPrompt({instructions:'',input:[{type:'message',role:'developer',content:base}]},{name:'Claude Opus'});
+ for(const [,to] of active)assert.ok(prompt.includes(to),to);
+ assert.deepEqual(loudLines(prompt),[],'The desktop base prompt has a loud line or a fixed update rate that no rewrite covers.');
+});
+test('a helper agent on another model gets the base prompt once, and a base that differs stays',()=>{
+ const base=name=>`You are ${name}, running as the main assistant in ChatGPT Desktop. You share one workspace.\n\n# Personality\n\nYou are a clear communicator.`;
+ const dev=(...texts)=>({type:'message',role:'developer',content:texts.map(text=>({type:'input_text',text}))});
+ const moved=inner=>`<model_switch>\nThe user was previously using a different model. Please continue the conversation according to the following instructions:\n\n${inner}\n</model_switch>`;
+ const input=[dev(base('Claude Opus 5.5')),dev(moved(base('Claude Sonnet 5.6')),'<app-context>\ncontext\n</app-context>')];
+ const once=systemPrompt({instructions:'',input,__bridge_subagent:true},{name:'Claude Sonnet 5.6'});
+ assert.equal(once.split('# Personality').length,2);assert.doesNotMatch(once,/model_switch/);
+ assert.equal(once,systemPrompt({instructions:'',input:[dev(base('Claude Sonnet 5.6')),dev('<app-context>\ncontext\n</app-context>')]},{name:'Claude Sonnet 5.6'}));
+ // A main chat is left as it is.
+ const main=systemPrompt({instructions:'',input},{name:'Claude Sonnet 5.6'});
+ assert.equal(main.split('# Personality').length,3);assert.match(main,/<model_switch>/);
+ // So is a switch to instructions that differ.
+ const other=[dev(base('Claude Opus 5.5')),dev(moved(base('Claude Sonnet 5.6')+'\n\nOne more rule.'),'<app-context>\ncontext\n</app-context>')];
+ assert.equal(systemPrompt({instructions:'',input:other,__bridge_subagent:true},{name:'Claude Sonnet 5.6'}),systemPrompt({instructions:'',input:other},{name:'Claude Sonnet 5.6'}));
+ assert.equal(withoutRepeatedSwitch('<model_switch>\nnothing before it\n</model_switch>\n'),'<model_switch>\nnothing before it\n</model_switch>\n');
+});
+test('an AGENTS.md refresh sent mid-turn is delivered without a request for a visible reply',()=>{
+ const text=(head='# AGENTS.md instructions')=>`${head}\n\n<INSTRUCTIONS>\nThese AGENTS.md instructions replace all previously provided AGENTS.md instructions.\n\n## Rules\n\n- One.\n</INSTRUCTIONS>`;
+ const message=(...texts)=>({type:'message',role:'user',content:texts.map(text=>({type:'input_text',text}))});
+ const refresh=message(text()),scoped=message(text('# AGENTS.md instructions for /Users/me/project'));
+ const tagged={...refresh,internal_chat_message_metadata_passthrough:{content_item_kinds:['agents_md.instructions'],content_item_metadata:[{provenance:{type:'agents_md'}}]}};
+ for(const x of [refresh,scoped,tagged])assert.equal(isAgentsRefresh(x),true);
+ // The message that opens a chat holds AGENTS.md with the environment note and no "replace" line.
+ const opening=message('# AGENTS.md instructions\n\n<INSTRUCTIONS>\n## Rules\n\n- One.\n</INSTRUCTIONS>','<environment_context>\n  <cwd>/tmp</cwd>\n</environment_context>');
+ const typed={...refresh,internal_chat_message_metadata_passthrough:{content_item_kinds:['user.text']}};
+ for(const x of [opening,typed,message('hi'),message(text(),'and a question'),message(text()+'\nwhat changed?'),{type:'message',role:'developer',content:refresh.content},{type:'message',role:'user',content:text()}])assert.equal(isAgentsRefresh(x),false);
+ const alone=steeringPrompt([refresh]);
+ assert.equal(alone.at(-1).text,AGENTS_REFRESH_NOTE);assert.ok(!alone.some(x=>x.text===STEERING_NOTE));assert.ok(alone.some(x=>x.text?.includes('- One.')));
+ assert.equal(steeringPrompt([refresh,message('also check the tests')]).at(-1).text,STEERING_NOTE);
+ assert.equal(steeringPrompt([message('hi')]).at(-1).text,STEERING_NOTE);
+ const restarted=resumeAfterStop([refresh],{reason:'Desktop cancelled or disconnected.',sent:0}).map(x=>x.text).join('');
+ assert.match(restarted,/to deliver the updated AGENTS\.md instructions below, which it sent on its own\. The user did not stop you/);
+ assert.match(restarted,/Carry on with the task under the updated instructions\./);assert.ok(restarted.endsWith(AGENTS_REFRESH_NOTE));
+ assert.match(resumeAfterStop([refresh,message('faster please')],{reason:'Desktop cancelled or disconnected.',sent:0})[0].text,/to deliver the message below, which the user sent while you were working.*taking the message into account/);
+ // With a helper agent's answer beside it, neither note says the user wrote something.
+ const mail={type:'agent_message',author:'/root/helper',recipient:'/root',content:[{type:'input_text',text:'done'}]};
+ const both=resumeAfterStop([mail,refresh],{reason:'Desktop cancelled or disconnected.',sent:0}).map(x=>x.text).join('');
+ assert.match(both,/to deliver the items below, among them updated AGENTS\.md instructions that it sent on its own\..*taking them into account\./);
+ assert.doesNotMatch(both,/which the user sent/);assert.ok(both.endsWith(AGENTS_REFRESH_NOTE));
+ // A helper agent's answer alone reads as it did.
+ assert.match(resumeAfterStop([mail],{reason:'Desktop cancelled or disconnected.',sent:0})[0].text,/to deliver the message below, which the user sent while you were working/);
+});
+test('a settings change reads as one line and does not hide the time note of the message before it',()=>{
+ const user={type:'message',role:'user',content:[{type:'input_text',text:'Automation: check the inbox'}]};
+ const effort={type:'configuration_update',reasoning:{effort:'xhigh'},guardian_metadata:{history_sequence:1202}};
+ assert.equal(configurationText(effort),'<developer_message>Reasoning effort for this chat is now xhigh.</developer_message>');
+ assert.equal(configurationText({type:'configuration_update',model:'x'}),'<developer_message>Chat settings changed: {"model":"x"}.</developer_message>');
+ assert.equal(userTurn([user,effort]),true);
+ const text=JSON.stringify(userInput([user,effort],{prefix:false}));
+ assert.doesNotMatch(text,/previous_item|guardian_metadata/);assert.match(text,/Reasoning effort for this chat is now xhigh/);
+});
+test('the time note says nothing about context size, so Opus does not wrap up before a compaction',()=>{
+ const now=Date.UTC(2026,9,10,4,53,33);
+ assert.equal(timeNote(now,undefined,'America/Vancouver').text,'<current_time>It is Friday, October 9, 2026 at 9:53 PM PDT. Use this to judge how much time has passed. No need to announce it.</current_time>');
+});
+test('a goal continuation keeps its completion criteria and update_goal contract without the audit ritual',()=>{
+ const goal='<codex_internal_context source="goal">\nContinue working toward the active thread goal.\n\nCompletion audit:\nBefore deciding that the goal is achieved, treat completion as unproven and verify it against the actual current state:\n- Derive concrete requirements.\n\nDo not rely on intent. If the objective is achieved, call update_goal with status "complete" so usage accounting is preserved. If the achieved goal has a token budget, report the final consumed token budget to the user after update_goal succeeds.\n\nBlocked audit:\n- Do not call update_goal with status "blocked" the first time a blocker appears.\n</codex_internal_context>';
+ const out=calmGoal(goal);
+ assert.doesNotMatch(out,/unproven|Derive concrete/);assert.ok(out.includes(GOAL_AUDIT_TEXT));
+ assert.match(out,/preserved\. If the achieved goal has a token budget, report the final consumed token budget/);assert.match(out,/Blocked audit:\n- Do not call update_goal/);
+ assert.equal(calmGoal('Completion audit:\nBefore deciding... so usage accounting is preserved.'),'Completion audit:\nBefore deciding... so usage accounting is preserved.');
+ const rendered=JSON.stringify(userInput([{type:'message',role:'user',content:[{type:'input_text',text:goal}]}],{prefix:false}));
+ assert.doesNotMatch(rendered,/unproven/);
+ // The tool note still finds the goal turn.
+ assert.equal(goalToolNote([{type:'message',role:'user',content:[{type:'input_text',text:goal}]}],[{type:'custom',name:'exec',description:'### `update_goal`\nUpdates.'}]).length,1);
+});
+
+test('steerItems drops command session snapshots sent alone and keeps only the newest one with a message', () => {
+  const snap = s => ({type: 'message', role: 'developer', content: [{type: 'input_text', text: `<command_sessions>\n${s}\n</command_sessions>`}]});
+  const a = snap('1: running'), b = snap('None.');
+  const user = {type: 'message', role: 'user', content: [{type: 'input_text', text: 'hi'}]};
+  const other = {type: 'message', role: 'developer', content: [{type: 'input_text', text: '<turn_aborted>x</turn_aborted>'}]};
+  assert.equal(isSessionsNote(a), true); assert.equal(isSessionsNote(other), false); assert.equal(isSessionsNote(user), false);
+  assert.deepEqual(steerItems([a, b]), []);
+  assert.deepEqual(steerItems([a, user, b]), [user, b]);
+  assert.deepEqual(steerItems([other, a]), [other, a]);
+  assert.deepEqual(steerItems([user]), [user]);
+});
+
+test('the system prompt names the web search tool that exec documents', () => {
+  const exec = (...names) => ({type: 'custom', name: 'exec', description: names.map(n => '### `' + n + '`\nA tool.').join('\n\n')});
+  const prompt = (...names) => systemPrompt({instructions: 'Base.', input: [], tools: [exec('exec_command', ...names)]}, {name: 'Claude Opus', webSearch: 'host'});
+  const connector = 'mcp__codex_apps__search_service_web_run';
+  // Word for word the text from before 0.3.35, so a chat with web__run keeps its cached prompt.
+  assert.ok(prompt('web__run').includes('Web search is available inside exec as tools.web__run, the host standalone OpenAI search service; its exec documentation lists the commands (search_query, open, find and others). There is no top-level web_run tool. The exec tool accepts JavaScript in its input property.'));
+  const swapped = prompt(connector);
+  assert.ok(swapped.includes('Web search is available inside exec as tools.' + connector + ', a hosted OpenAI search service'));
+  assert.match(swapped, /takes the place of tools\.web__run, which this chat does not have now/);
+  assert.equal(searchToolName(exec(connector, 'web__run')), 'web__run');
+  assert.equal(searchToolName(exec('mcp__codex_apps__github_search', 'mcp__codex_apps__search_service_web_runner')), null);
+  assert.equal(searchToolName(undefined), null);
+});
+
+test('a tools note that removes the search connector says that web search still works', () => {
+  const note = t => ({type: 'message', role: 'developer', content: [{type: 'input_text', text: t}]});
+  const removed = '<tools>\nAdded deferred tool namespaces:\n- permissions: Request additional filesystem or network permissions.\nRemoved deferred tool namespaces:\n- mcp__codex_apps__search_service: Tool for accessing the internet.\n</tools>';
+  const added = '<tools>\nAdded deferred tool namespaces:\n- mcp__codex_apps__search_service: Tool for accessing the internet.\nRemoved deferred tool namespaces:\n- mcp__codex_apps__pets: Create and manage pets.\n</tools>';
+  assert.equal(searchConnectorRemoved(removed), true); assert.equal(searchConnectorRemoved(added), false);
+  const text = JSON.stringify(userInput([note(removed)], {prefix: false}));
+  assert.ok(text.includes(SEARCH_STAYS_NOTE)); assert.match(text, /used another\.\]"\},\{"type":"text","text":"<\/developer_message>"/);
+  // The note names no tool: the system prompt of the same turn does.
+  assert.doesNotMatch(SEARCH_STAYS_NOTE, /web__run|separate connector/);
+  assert.equal(JSON.stringify(userInput([note(added)], {prefix: false})).includes(SEARCH_STAYS_NOTE), false);
 });
 
 test('the shell notes follow the shell the host reports, not the system the bridge runs on',()=>{

@@ -71,3 +71,4 @@ export function replaceFile(from,to,waitMs=2000) {
 // The installer cannot signal the bridge, so it asks over HTTP with the token.
 export const localShutdown=true;
 export const STOP_SIGNALS=['SIGINT','SIGBREAK','SIGHUP'];
+export const separateWindow=false;

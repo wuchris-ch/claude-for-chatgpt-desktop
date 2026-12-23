@@ -2,7 +2,47 @@
 
 This file records how the bridge was tested and what was measured. The fixture tests establish adapter behavior. The live checks use real Claude Code, and where noted, the ChatGPT desktop app's own embedded runtime.
 
-Development versions 0.2.0 to 0.2.22 served Claude Opus 5.5 only, in a separate window, so the measurements in the later sections were made on Opus. Version 0.3.0 added Sonnet and Haiku, model selection, API key mode, opt-in web search and picker mode. Version 0.3.1 added Fable and names that carry the model version. Version 0.3.3 moved Haiku to 5.5 and added the one-line installer. Version 0.3.5 brought seven fixes from the separate-window bridge, 0.3.6 fixes found in a review of picker mode, 0.3.7 fixes from an adversarial review of the whole project, 0.3.8 fixes from reviews that drove the app's own runtime, plus resuming instead of rebuilding, and 0.3.9 web search in the picker. Version 0.3.13 moves the separate window's new chats to the app's own provider, 0.3.14 updates dependencies, 0.3.15 brings fixes from a verification pass of the whole project, 0.3.16 reads chats with hundreds of megabytes of screenshots, 0.3.17 trims the screenshots a compaction keeps, 0.3.18 counts images at the size Claude Code sends, 0.3.19 moves the separate window's earlier chats to its provider, 0.3.20 has Claude answer a mid-turn question when it arrives, 0.3.21 shows the progress Claude writes in its thinking, 0.3.22 marks the messages a compaction kept between turns as earlier turns, 0.3.23 compacts idle chats before the prompt cache expires, 0.3.24 tells Claude that the app folds its progress notes when a turn ends, 0.3.25 starts Claude Fable 5.2, 0.3.26 starts a turn again when a message arrives before Claude's first word, 0.3.27 runs chat titles on Haiku, 0.3.28 ends a flagged message with a plain note instead of a retry on an older model, and 0.3.29 copies the most capable GPT entry for the Claude models and sends every message to Claude Code as written. The newest checks come first.
+Development versions 0.2.0 to 0.2.22 served Claude Opus 5.5 only, in a separate window, so the measurements in the later sections were made on Opus. Version 0.3.0 added Sonnet and Haiku, model selection, API key mode, opt-in web search and picker mode. Version 0.3.1 added Fable and names that carry the model version. Version 0.3.3 moved Haiku to 5.5 and added the one-line installer. Version 0.3.5 brought seven fixes from the separate-window bridge, 0.3.6 fixes found in a review of picker mode, 0.3.7 fixes from an adversarial review of the whole project, 0.3.8 fixes from reviews that drove the app's own runtime, plus resuming instead of rebuilding, and 0.3.9 web search in the picker. Version 0.3.13 moves the separate window's new chats to the app's own provider, 0.3.14 updates dependencies, 0.3.15 brings fixes from a verification pass of the whole project, 0.3.16 reads chats with hundreds of megabytes of screenshots, 0.3.17 trims the screenshots a compaction keeps, 0.3.18 counts images at the size Claude Code sends, 0.3.19 moves the separate window's earlier chats to its provider, 0.3.20 has Claude answer a mid-turn question when it arrives, 0.3.21 shows the progress Claude writes in its thinking, 0.3.22 marks the messages a compaction kept between turns as earlier turns, 0.3.23 compacts idle chats before the prompt cache expires, 0.3.24 tells Claude that the app folds its progress notes when a turn ends, 0.3.25 starts Claude Fable 5.2, 0.3.26 starts a turn again when a message arrives before Claude's first word, 0.3.27 runs chat titles on Haiku, 0.3.28 ends a flagged message with a plain note instead of a retry on an older model, 0.3.29 copies the most capable GPT entry for the Claude models and sends every message to Claude Code as written, and 0.3.35 brings the separate-window bridge's fixes since November 24 and what a full pass on real GPT and Claude found. The newest checks come first.
+
+## Release 0.3.35, checked December 22, 2026
+
+Checked with ChatGPT 26.1215.61830 (Codex runtime 0.179.0), Claude Code 2.1.354 and Node.js 24.21 on macOS. Claude Code started `claude-fable-5-2`, `claude-opus-5-6`, `claude-sonnet-5-6` and `claude-haiku-5-5`.
+
+### How it was tested
+
+| Check | What was real | Result |
+|---|---|---|
+| `npm test` | Neither Claude Code nor OpenAI | 379 of 381 pass. The other two are skipped by default. The 600 MB chat test passes with `LARGE_REQUEST_TEST=1` |
+| `e2e/live.mjs` | Claude Code, all four models | 33 of 33 |
+| `e2e/app-runtime.mjs` | The app's runtime and Claude Code | 30 of 30 |
+| `e2e/picker-live.mjs` | The app's runtime, GPT and Claude Code in one chat | 26 of 26 |
+| The app window, picker mode | Everything, in a separate test profile | See below |
+| `install.sh` | launchd, the app and both logins, in a throwaway runtime folder and ChatGPT profile | See below |
+
+**App window.** The picker listed nine GPT and four Claude entries. One chat went from Opus 5.6 to GPT-6 Luna to Sonnet 5.6 and each model knew the earlier turns. A message sent while Claude worked, Stop and continue, an edited message, `/compact`, image generation, the in-app browser, chat titles and suggested messages all worked. `docs/demo.mp4` is a recording of this window.
+
+**Installer.** A new install, an update from 0.3.34 and from 0.3.15 with picker mode on, a switch from the picker to the separate window, API key mode and back, a killed service and an uninstall with and without `--delete-data`. Chats started on the older versions continued with their history. Uninstalling restored `config.toml` byte for byte. API key mode was checked with an invalid key only, which reached Claude Code and came back as a readable error in the chat.
+
+### Found in this pass
+
+- **A Claude chat was told that another model had taken over.** Runtime 0.179 puts a `configuration_update` item after each new message. The bridge counted it as another model's turn, so on every later turn Claude read "Another model continued this conversation" and its new message arrived as history. The item no longer counts.
+- **Claude Code compacted long chats by itself.** Since 2.1.334 it does so near 400K tokens of a 1M window by default, in the middle of a turn, with nothing shown in the app. Against a stand-in API with a 400,000-token window, a session at 380,000 tokens was compacted, and with `DISABLE_AUTO_COMPACT=1` it was not. The bridge now sets that variable, so only the app compacts. The shipped `context_window` is 500000, which makes the app compact at 400K tokens.
+- **A running bridge kept an alias on the old release.** After a Claude Code update, `opus` stayed on Opus 5.5 until the service restarted, because the bridge pinned the alias to the version it had last seen. Only a fork that reads a warm cache is pinned now.
+- **Home screen suggestions ran on Fable.** When the separate window opens, the app starts a turn with tools to find suggestions and asks the first model in the picker. That was Fable at medium effort, about 60,000 tokens in 20 seconds. They now run on `prediction_model` (Sonnet) at low effort.
+- **The service did not start from a path with a symlink.** It exited with code 0 and an empty log, and the installer rolled back. `test/service.test.mjs` starts it that way.
+- **`--delete-data` could fail.** The app now keeps read-only folders in the window's data. The uninstaller makes them writable first.
+- **An install right after a reply was refused** as if a response were still streaming, while Claude Code was exiting. The installer waits up to 5 seconds.
+
+### From the separate-window bridge
+
+- An idle chat's checkpoint is delivered through the app's own compaction, so the app shows its usual line before Claude starts. The line "Compacted while idle" is gone. On a 29,304-token chat the checkpoint read 29,281 tokens from the cache, and the return after the cache expired sent 2,953 tokens where the first turn had sent 29,283.
+- Turns that were stopped or ended with an error are compacted while idle too, and a compaction waits for a used-up plan limit that resets in time.
+- When Claude Code's transcript of a chat is gone, the bridge rebuilds the session in the same turn. It ended the turn with "No conversation found with session ID" before.
+- Suggested messages run on `prediction_model` with the recent messages only. They ran on the chat's model with its whole context before.
+- Titles moved from Haiku to Sonnet. Haiku took up to 25 of the 30 seconds the app waits.
+- The separate window opens again after an app update closes it.
+- Claude can use the app's image tool in the separate window. `src/images.mjs` forwards the request to OpenAI with the window's own sign-in.
+- `install.sh` stops below Claude Code 2.1.321 and offers to update below 2.1.354.
 
 ## Release 0.3.34, checked November 24, 2026
 

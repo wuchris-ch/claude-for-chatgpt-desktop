@@ -8,7 +8,7 @@ import https from 'node:https';
 import {EventEmitter} from 'node:events';
 import {timingSafeEqual} from 'node:crypto';
 import {WebSocketServer, WebSocket} from 'ws';
-import {digest, uid, isBridgeId, checkpointText} from './protocol.mjs';
+import {digest, uid, isBridgeId, isCheckpointCall, checkpointText} from './protocol.mjs';
 import {catalogEntries, pickTemplate} from './catalog.mjs';
 import {labeled} from './models.mjs';
 import {parseJson, jsonBuffer, MAX_REQUEST_BYTES} from './large-json.mjs';
@@ -50,12 +50,13 @@ export function withClaudeModels(list,models) {
 // plain summary, because only the bridge can open it, and items Claude wrote
 // lose their bridge-made ids, which OpenAI may otherwise look up in storage
 // and reject. A search Claude ran through the bridge is left out: OpenAI has
-// no record of it, and Claude's own messages carry what it found.
+// no record of it, and Claude's own messages carry what it found. So is the
+// call that asked the desktop to compact first, with its answer.
 // Returns null when nothing changed.
 export function prepareForOpenAI(input,token) {
   if(!Array.isArray(input))return null;
   let checkpoints=0,ids=0;
-  const out=input.filter(x=>!(x?.type==='web_search_call'&&isBridgeId(x.id)&&++ids)).map(x=>{
+  const out=input.filter(x=>!((x?.type==='web_search_call'&&isBridgeId(x.id)||isCheckpointCall(x))&&++ids)).map(x=>{
     if(['compaction','context_compaction'].includes(x?.type)&&String(x.encrypted_content??'').startsWith(BRIDGE_CHECKPOINT)) {
       checkpoints++;
       return {type:'message',role:'user',content:[{type:'input_text',text:checkpointText(x.encrypted_content,token)}]};

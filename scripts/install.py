@@ -64,8 +64,12 @@ def busy():
     return children() or state.get('active_sessions',0) or state.get('active_relays',0)
 
 # Stage all files before stopping the old process, and refuse to interrupt work:
-# in picker mode GPT responses stream through the bridge too.
-if busy():
+# in picker mode GPT responses stream through the bridge too. Claude Code takes
+# a moment to exit after a reply, so a bridge that just finished one is given it.
+for _ in range(20):
+    if not busy():break
+    time.sleep(.25)
+else:
     raise SystemExit('A Claude or GPT response is streaming. Run this installer again once it finishes.')
 app=runtime/'app'
 stage=runtime/'app-staging'

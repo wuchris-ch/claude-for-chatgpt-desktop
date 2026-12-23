@@ -1,4 +1,5 @@
 """Switch staged application code, restoring the prior service on failure."""
+import os
 import pathlib
 import shutil
 
@@ -9,6 +10,15 @@ def atomic_write(file, data):
     temporary.write_bytes(data)
     temporary.chmod(0o600)
     temporary.replace(file)
+
+
+def remove_tree(folder):
+    """Delete a folder, including the read-only ones the app keeps in a window's data."""
+    for parent, names, _ in os.walk(folder):
+        for path in [parent, *(os.path.join(parent, name) for name in names)]:
+            if not os.path.islink(path):
+                os.chmod(path, 0o700)
+    shutil.rmtree(folder)
 
 
 def switch_release(app, stage, config_file, agent_file, activate, stop, restart):
