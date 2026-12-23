@@ -162,6 +162,15 @@ test('Claude requests over HTTP are answered locally, without the hosted tools G
  assert.equal(logs.find(x=>x.event==='request').picker,'http');
 });
 
+test('a failed Claude turn in the picker is final, so the app does not run it again',async t=>{
+  const {base,post,app}=await setup(t);
+  const failed=events(await (await post({model:'claude-haiku',stream:true,instructions:'x',input:[user('plain-error','u1')],tools:[]})).text()).find(x=>x.type==='response.failed');
+  assert.equal(failed.response.error.code,'invalid_prompt');assert.match(failed.response.error.message,/fixture failure/);
+  const c=await connect(base.replace('http','ws')+'/responses',{...app,'thread-id':'thread-ws-fail'});
+  c.ws.send(JSON.stringify({type:'response.create',model:'claude-haiku',instructions:'x',input:[user('plain-error','u2')],tools:[]}));
+  assert.equal((await c.next('response.failed')).response.error.code,'invalid_prompt');c.ws.close();
+});
+
 test('GPT over WebSocket passes the handshake headers and events through',async t=>{
  const {openai,bridge,app}=await setup(t);
  const c=await connect(bridge.url.replace('http','ws')+'/g/'+KEY+'/backend-api/codex/responses?v=2',{...app,'OpenAI-Beta':'responses_websockets=v2','session_id':'s-1'});

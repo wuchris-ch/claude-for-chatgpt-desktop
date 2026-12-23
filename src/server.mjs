@@ -283,9 +283,10 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
     bridge.idle.threadSeen.set(thread,Date.now());
     // Kept in memory with the request only, never written to disk.
     if(searching&&kind!=='compaction')body.__bridge_search={...searching,thread,model:body.model};
-    // The app's provider retries a failure it reads as transient, which would
-    // run the turn again; the bridge marks its failures as final.
-    if(req.appProvider)body.__bridge_final_errors=true;
+    // The app's own provider, which picker mode uses too, retries a failure it
+    // reads as transient. That ran a failed turn up to 12 times, so the bridge
+    // marks its failures as final.
+    if(req.appProvider||req.gateway)body.__bridge_final_errors=true;
     const key=[thread,metadata.context_window_id??'default',kind,checkpointKey].join(':');
     bridge.log('request',{thread,model:model.slug,...(model!==asked?{[prediction?'prediction_for':suggesting?'suggestions_for':'title_for']:asked.slug}:{}),...(listed?{}:{helper_for:String(body.model).slice(0,64)}),source,request_kind:kind,picker:req.gateway??false,app_provider:!!req.appProvider,window:metadata.window_number,tools:body.tools?.length,items:body.input.length,...(body.__bridge_subagent?{subagent:true}:{})});
     if(!bridge.sessions.has(key))bridge.sessions.set(key,new Session(bridge,key));
