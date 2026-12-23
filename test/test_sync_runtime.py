@@ -219,6 +219,12 @@ class PluginIsolationTests(unittest.TestCase):
         self.assertEqual(entry['supported_reasoning_levels'],[{'effort':'medium','description':'Fixed: this model has no effort setting'}])
         self.assertEqual((entry['default_reasoning_level'],entry['context_window'],entry['auto_compact_token_limit']),('medium',200000,160000))
 
+    def test_a_replaced_model_gets_a_hidden_copy_of_its_replacement(self):
+        template = {'slug': 'gpt', 'tool_mode': 'code_mode_only'}
+        model = {'slug': 'claude-new', 'claude_model': 'claude-new', 'display_name': 'New', 'efforts': ['high'], 'context_window': 500000}
+        entries = model_catalog(template, {'default': 'claude-new', 'models': [{**model, 'previous_slugs': ['claude-old']}]})
+        self.assertEqual([(m['slug'], m['visibility'], m['display_name']) for m in entries], [('claude-new', 'list', 'New'), ('claude-old', 'hide', 'New')])
+
     def test_names_follow_the_versions_the_bridge_recorded(self):
         state=self.codex.parent/'sessions'
         state.mkdir()

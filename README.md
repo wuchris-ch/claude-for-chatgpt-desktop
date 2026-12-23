@@ -21,7 +21,7 @@ The full recording, 58 seconds: [docs/demo.mp4](docs/demo.mp4)
 **Anthropic currently allows this kind of use.** It says you can use `claude -p` and third-party apps within your plan's limits ([update of October 7, 2026](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)).
 
 - The bridge runs the official, unmodified Claude Code with your own login.
-- It never reads, copies or forwards your Claude credentials.
+- It never reads, copies or forwards your saved Claude login.
 
 ### Does it change anything for GPT?
 
@@ -188,6 +188,7 @@ To read it before running it, clone the repository and run `powershell -Executio
 - One Claude Code session per chat, resumed each turn and kept running through its tool calls. In daily use, 97 to 98% of input tokens came from the prompt cache.
 - Compaction reuses the cache, even when it fires in the middle of a turn.
 - A chat of 200K tokens or more that sits idle is summarized while its cache is still warm. When you come back after the cache expired, the app shows its usual compaction line first and Claude starts from the summary, so the whole chat is not written to the cache again.
+- Each summary Claude writes ends with the path of the chat's full history on your computer, so Claude can look up a detail the summary left out.
 - When the app asks Claude for a small background job, such as a chat title or a suggested message, it runs on Sonnet, whatever Claude model the chat uses.
 - Chats full of screenshots stay under the request size limit, and a tool call the app never answers can't hold a session forever.
 
@@ -295,6 +296,24 @@ To pin a version or add a model, copy the file, edit it, and pass it to setup:
 python3 scripts/setup.py --models ~/my-claude-models.json
 ```
 
+An entry can also have:
+
+- `previous_slugs`, a list of entry names it replaces. A chat saved on one of them runs this entry's model.
+- `"api_key": false`, for a model your API key cannot run (see `limitApiKeyCommand` below).
+- `runner`, the name of another command-line agent that runs the model in place of Claude Code. The file's top-level `runners` says how to start it:
+
+```json
+"runners": {"my-agent": {"label": "My agent", "command": "./my-agent/run.mjs", "replay_bytes": 150000}}
+```
+
+The bridge starts `command` with Node, from the models file's folder, for each turn. It gets the arguments the bridge gives `claude` and speaks Claude Code's `stream-json` protocol on its input and output. `test/fake-claude.mjs` is a small working example.
+
+- `BRIDGE_RUNNER_STATE` names a folder it can keep its sessions in, and `BRIDGE_RUNNER_TOOLS` a JSON file with the app's tools, which it reaches through `--mcp-config`.
+- It gets no Claude credentials. It signs in by itself.
+- The bridge sends it a `host_call` line with each complete tool call that reaches the app.
+- `replay_bytes` is the longest message it takes, for a chat that arrives from another model.
+- Its chats are not summarized while idle.
+
 </details>
 
 <details>
@@ -311,6 +330,17 @@ ANTHROPIC_API_KEY=your-key python3 scripts/install.py
 ```
 
 The key is stored only in the service definition, `~/Library/LaunchAgents/<label>.plist`, written with mode 0600, and kept when you reinstall. Switch back with `--auth claude-login`.
+
+On a Mac, two optional lines in `settings.json` in the runtime folder each name a command that prints a credential, for example from the Keychain:
+
+```json
+{"limitApiKeyCommand": "security find-generic-password -s 'My Anthropic key' -w",
+ "authTokenCommand": "security find-generic-password -s 'My Claude token' -w"}
+```
+
+- `limitApiKeyCommand` prints an Anthropic API key. When your plan reaches a limit, the turn continues on the key in the same reply, and the model stays on it until the limit resets. API use is billed separately from your plan.
+- `authTokenCommand` prints a token from `claude setup-token`, which Claude Code uses in place of its saved login. A sign-in elsewhere then does not affect the bridge.
+- The bridge runs the command each time it starts Claude Code and keeps the result in memory only. Restart the bridge after a change to `settings.json` (`python3 scripts/install.py`).
 
 </details>
 
@@ -355,6 +385,7 @@ Claude makes and edits images with the app's own image tool, where the app offer
 | `--label` | `io.github.wuchris-ch.claude-for-chatgpt-desktop` | LaunchAgent label. Same rule as `--port` with picker mode on |
 | `--agents-md` | `none` | `codex` links `~/.codex/AGENTS.md` into the Claude profile; `claude` copies `~/.claude/CLAUDE.md` once |
 | `--share-skills` | off | Links `~/.codex/skills` into the Claude profile |
+| `--picker-only` | off | Sets up only the picker of your normal window, with no profile for a separate one. `--no-picker-only` goes back |
 | `--app` | `/Applications/ChatGPT.app` | The ChatGPT app to open |
 
 Set `CLAUDE_BRIDGE_RUNTIME` to keep everything in another folder.
@@ -376,7 +407,7 @@ On a Mac, everything lives in `~/Library/Application Support/Claude for ChatGPT 
 | `sessions/` | Native session records, system prompts and an encrypted retry cache that expires after 24 hours |
 | `logs/` | Request, model, tool-name and lifecycle metadata, and service errors. An install starts a new log once it passes 20 MB |
 | `launch.json`, `token`, `gateway-key` | Settings from setup, and the local keys between the app and the bridge |
-| `settings.json` | Optional, not written by setup: `idleCompaction`, `idleCompactMinTokens` and `reopenWindow` |
+| `settings.json` | Optional, not written by setup: `idleCompaction`, `idleCompactMinTokens`, `reopenWindow`, `limitApiKeyCommand` and `authTokenCommand` |
 | `picker.json`, `backups/` | Picker mode's record of what it changed, and the backups it restores |
 
 Claude Code keeps its own transcripts of these chats in `~/.claude/projects/`, in the folder whose name ends in `Claude-for-ChatGPT-Desktop-sessions-empty-workspace`. Uninstalling, even with `--delete-data`, leaves them.

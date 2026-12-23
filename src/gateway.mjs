@@ -33,14 +33,14 @@ export function gatewayPath(pathname,key) {
 
 // The model list the app caches carries the Claude entries, so its ETag must
 // differ from OpenAI's, and the app's own copy is tagged back on the way out.
-export const catalogTag=models=>'claude-'+digest(models.list.map(m=>[m.slug,m.claude_model,m.display_name,m.description,m.efforts,m.default_effort,m.context_window])).slice(0,10);
+export const catalogTag=models=>'claude-'+digest(models.list.map(m=>[m.slug,m.claude_model,m.display_name,m.description,m.efforts,m.default_effort,m.context_window,...(m.previous_slugs?.length?[m.previous_slugs]:[])])).slice(0,10);
 export const tagEtag=(etag,tag)=>typeof etag!=='string'||!etag?etag:etag.endsWith('"')?etag.slice(0,-1)+'-'+tag+'"':etag+'-'+tag;
 export const untagEtag=(etag,tag)=>typeof etag!=='string'?etag:etag.split('-'+tag).join('');
 
 export function withClaudeModels(list,models) {
   const template=pickTemplate(list);
   if(!template)return list;
-  const own=new Set(models.list.map(m=>m.slug));
+  const own=new Set(models.list.flatMap(m=>[m.slug,...m.previous_slugs??[]]));
   const kept=list.filter(m=>!own.has(m?.slug));
   const last=Math.max(0,...kept.map(m=>Number(m?.priority)||0));
   return [...kept,...catalogEntries(template,models,{priorityStart:last+1})];

@@ -7,8 +7,10 @@ import {identity, AUTO_COMPACT_SHARE} from './catalog.mjs';
 export const digest = value => updateJson(createHash('sha256'), value).digest('hex');
 // Ids of items the bridge creates carry a mark that OpenAI's hex ids never
 // contain, so the gateway can recognize Claude's items in requests for GPT.
+// Older bridges wrote 32 hex digits with no mark. OpenAI's own ids are 50 or
+// more, and the engine's have dashes.
 export const uid = prefix => `${prefix}_claude${randomUUID().replaceAll('-', '')}`;
-export const isBridgeId = id => typeof id === 'string' && /^[a-z]+_claude[0-9a-f]{32}$/.test(id);
+export const isBridgeId = id => typeof id === 'string' && /^[a-z]+_(?:claude)?[0-9a-f]{32}$/.test(id);
 
 export function validateRequestOptions(body) {
   const unsupported=[];
@@ -114,9 +116,11 @@ export function predictionInput(input) {
 // another model.
 export const isSafetyFlag=said=>/safeguards flagged this message/i.test(said??'');
 // The bridge keeps the model the user picked, so it names a catalog model to
-// switch to instead: Haiku, which runs without these classifiers.
+// switch to instead: Mythos, which is Fable without its added safety measures,
+// if the catalog lists it, and otherwise Haiku, which runs without these
+// classifiers.
 export function safetyFlagNote(model, models, said) {
-  const other=models.list.find(m=>m!==model&&/haiku/.test(m.claude_model));
+  const other=[/mythos/,/haiku/].map(kind=>models.list.find(m=>m!==model&&kind.test(m.claude_model))).find(Boolean);
   return `${model.display_name}'s safety filter flagged this message, so it did not reply. The bridge runs only the model you picked, so Claude Code does not retry on an older model. To continue, switch this chat to ${other?.display_name??'another model'} or rephrase the message.\n\n${said}`;
 }
 
@@ -125,6 +129,18 @@ export function safetyFlagNote(model, models, said) {
 // model_requires_usage_credits is a model that runs on usage credits when its
 // included allowance is used up or the plan gives it none (Claude Code 2.1.321).
 export const PLAN_LIMIT_ERRORS=new Set(['usage_limit_reached','model_requires_usage_credits']);
+const LIMIT_NAMES={five_hour:'the 5-hour session limit',seven_day:'the weekly limit',seven_day_opus:'the weekly Opus limit',seven_day_sonnet:'the weekly Sonnet limit',seven_day_overage_included:'the weekly allowance that Fable and Mythos share'};
+// With limitApiKeyCommand set, the bridge continues on that API key at a plan
+// limit. A model the key cannot run ("api_key": false) stops instead, and this
+// note says why, when the limit resets, and which models continue: the first
+// two in the picker that the key can run.
+export function planLimitNote(model, models, info, said, {now=Date.now(), timeZone}={}) {
+  const at=(info?.resetsAt??0)*1000;
+  const part=options=>new Intl.DateTimeFormat('en-US',{timeZone,...options}).format(at).replace(/\u202f/g,' ');
+  const resets=at>now?`, which resets ${part({weekday:'long'})} at ${part({hour:'numeric',minute:'2-digit',timeZoneName:'short'})}`:'';
+  const others=models.list.filter(m=>m!==model&&m.api_key!==false&&!m.runner).slice(0,2).map(m=>m.display_name);
+  return `${model.display_name} reached ${LIMIT_NAMES[info?.rateLimitType]??'a plan limit'}${resets}. The bridge's API key cannot run ${model.display_name}, so the turn stopped. To continue${resets?' before then':''}, switch this chat to ${others.join(' or ')||'another model'}.\n\n${said}`;
+}
 
 // A checkpoint belongs to the bridge, not to one model, so a thread can switch
 // between Claude models and still continue from it.
@@ -726,10 +742,11 @@ function replaySize(value) {
   };
   walk(value);return {chars,images};
 }
-const replayTokens=({chars,images})=>Math.ceil(chars/REPLAY_CHARS_PER_TOKEN)+images*REPLAY_IMAGE_TOKENS;
+const replayTokens=({chars,images},imageTokens=REPLAY_IMAGE_TOKENS)=>Math.ceil(chars/REPLAY_CHARS_PER_TOKEN)+images*imageTokens;
 export function replayEstimate(items) {return items.reduce((n,x)=>n+(UNREPLAYED.includes(x.type)?0:replayTokens(replaySize(x))),0);}
-export function fitReplay(items,budget=REPLAY_BUDGET) {
-  const costs=items.map(x=>UNREPLAYED.includes(x.type)?0:replayTokens(replaySize(x)));
+export function fitReplay(items,budget=REPLAY_BUDGET,{imageTokens=REPLAY_IMAGE_TOKENS}={}) {
+  const costOf=x=>replayTokens(replaySize(x),imageTokens);
+  const costs=items.map(x=>UNREPLAYED.includes(x.type)?0:costOf(x));
   const before=costs.reduce((a,b)=>a+b,0);let total=before;
   if(total<=budget)return {items,before,after:before,outputs:0,dropped:0};
   const out=[...items];let outputs=0,dropped=0;
@@ -738,7 +755,7 @@ export function fitReplay(items,budget=REPLAY_BUDGET) {
     const output=out[i].output,{images}=replaySize(output);
     const chars=typeof output==='string'?output.length:Array.isArray(output)?output.reduce((n,c)=>n+(typeof c?.text==='string'?c.text.length:0),0):0;
     out[i]={...out[i],output:`[The host left this tool output out of the replay to fit the context window: ${chars} characters${images?` and ${images} image${images===1?'':'s'}`:''}.]`};
-    const cost=replayTokens(replaySize(out[i]));total-=costs[i]-cost;costs[i]=cost;outputs++;
+    const cost=costOf(out[i]);total-=costs[i]-cost;costs[i]=cost;outputs++;
   }
   // Then the inputs of tool calls, such as long scripts, oldest first.
   const callInput=x=>x.type==='function_call'?'arguments':x.type==='custom_tool_call'?'input':null;
@@ -746,7 +763,7 @@ export function fitReplay(items,budget=REPLAY_BUDGET) {
     const key=callInput(out[i]);
     if(!key||isHostCall(out[i])||typeof out[i][key]!=='string'||out[i][key].length<=REPLAY_SMALL_OUTPUT*REPLAY_CHARS_PER_TOKEN)continue;
     out[i]={...out[i],[key]:`[The host left this call's input out of the replay to fit the context window: ${out[i][key].length} characters.]`};
-    const cost=replayTokens(replaySize(out[i]));total-=costs[i]-cost;costs[i]=cost;outputs++;
+    const cost=costOf(out[i]);total-=costs[i]-cost;costs[i]=cost;outputs++;
   }
   if(total>budget) {
     // Whole items go next, oldest first after the first user message. The
@@ -768,6 +785,25 @@ export function fitReplay(items,budget=REPLAY_BUDGET) {
     if(dropped)out.splice(0,out.length,...kept);
   }
   return {items:out,before,after:total,outputs,dropped};
+}
+
+// A runner that takes a shorter message than Claude Code's window names its
+// longest one in the catalog (replay_bytes), and a replay for it is fitted to
+// its rendered size. The Antigravity CLI kept the first 191,583 bytes of a
+// message and dropped the rest, which holds the newest part of a replay (agy
+// 1.5.17, November 25, 2026). An image counts as the line that names its file.
+const REPLAY_IMAGE_LINE_BYTES=200;
+export const replayBytes=items=>userInput(items,{replay:true}).reduce((n,b)=>n+1+(b.type==='text'?Buffer.byteLength(b.text):REPLAY_IMAGE_LINE_BYTES),0);
+export function fitReplayBytes(items,maxBytes) {
+  const imageTokens=Math.ceil(REPLAY_IMAGE_LINE_BYTES/REPLAY_CHARS_PER_TOKEN);
+  let budget=Math.floor(maxBytes/REPLAY_CHARS_PER_TOKEN),fitted=null,bytes=0;
+  // Keys, tags and escapes make the text longer than the estimate.
+  for(let i=0;i<8;i++) {
+    fitted=fitReplay(items,budget,{imageTokens});bytes=replayBytes(fitted.items);
+    if(bytes<=maxBytes)break;
+    budget=Math.floor(budget*maxBytes/bytes*0.95);
+  }
+  return {...fitted,bytes};
 }
 
 // Claude Code saves each image in a prompt and lists the copies after it as
@@ -1202,8 +1238,18 @@ export class ResponseStream {
   end() {if(this.finished)return; this.finished = true; clearInterval(this.timer); this.res.end();}
 }
 
+// Claude Code ends a compacted session's summary with the path of its full
+// transcript. The desktop keeps a thread's whole history, across context
+// windows, in its rollout files, so a checkpoint ends with their paths instead.
+export function transcriptNote(files) {
+  const names=files.map(f=>`\`${f}\``),quoted=files.map(f=>`"${f}"`).join(' '),many=files.length>1;
+  const where=many?`in ${names.slice(0,-1).join(', ')} and ${names.at(-1)}, oldest first`:`in ${names[0]}`;
+  return `**Full transcript:** this thread's complete history, including earlier context windows and tool output, is saved as JSON lines ${where}. To recover an exact detail this checkpoint leaves out, search ${many?'those files':'that file'} for a distinctive term instead of reading ${many?'them':'it'} whole. ${many?'They are':'It is'} large and some lines are very long, so print only each match with some context${SEARCH_EXAMPLE(quoted)}.`;
+}
+// The app comes with rg on its shell's path.
+const SEARCH_EXAMPLE=quoted=>`, for example \`rg -o '.{0,300}TERM.{0,300}' ${quoted}\``;
 export class CompactionStream extends ResponseStream {
-  constructor(res, token, model) {super(res, model);this.token=token;this.summary='';}
+  constructor(res, token, model, transcript=[]) {super(res, model);this.token=token;this.summary='';this.transcript=transcript;}
   startText() {return 0;}
   text(index,delta) {this.summary+=delta;}
   finishText() {}
@@ -1215,6 +1261,8 @@ export class CompactionStream extends ResponseStream {
   // window, so the checkpoint is also sent as a message.
   complete(usage) {
     if(!this.summary.trim())return this.fail('Claude returned an empty compaction checkpoint.');
+    // A checkpoint written from an earlier one can already carry the path.
+    if(this.transcript.length&&!this.summary.includes(this.transcript.at(-1)))this.summary=this.summary.trimEnd()+'\n\n'+transcriptNote(this.transcript);
     const message=super.startText();this.emit(message,this.summary);super.finishText(message,true);
     const item={type:'compaction',id:uid('cmp'),encrypted_content:sealCheckpoint(this.summary,this.token)};
     const index=this.output.push(item)-1;

@@ -277,6 +277,10 @@ def model_catalog(template, models, started=None):
             messages['instructions_template'] = re.sub(r'^You are Codex[^\n]*', lambda _: IDENTITY.format(name=name),
                 messages['instructions_template'], count=1)
         entries.append(model)
+        # A chat saved on a model this entry replaced keeps its slug. The hidden
+        # copy keeps the chat's settings, and the bridge runs the replacement.
+        for old in m.get('previous_slugs') or []:
+            entries.append({**copy.deepcopy(model), 'slug': old, 'visibility': 'hide'})
     return entries
 
 def isolate_mcp_descriptors(package, source, codex):

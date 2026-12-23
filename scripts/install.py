@@ -24,6 +24,8 @@ if not (runtime/'launch.json').exists():
     subprocess.run(['python3',str(root/'scripts/setup.py')],check=True)
 lock=(runtime/'install.lock').open('w');fcntl.flock(lock,fcntl.LOCK_EX)
 config=load_launch(runtime)
+# False after setup.py --picker-only: there is no separate window to prepare.
+window=config.get('window') is not False
 label=config['label'];port=config.get('port',DEFAULT_PORT)
 token=(runtime/'token').read_text().strip()
 domain='gui/'+str(os.getuid())
@@ -80,7 +82,7 @@ for name in ['src','scripts','node_modules','package.json','package-lock.json','
     if not source.exists():continue
     if source.is_dir():shutil.copytree(source,stage/name,symlinks=True,ignore=shutil.ignore_patterns('__pycache__'))
     else:shutil.copy2(source,stage/name)
-refresh_capabilities(source_home(),runtime/'codex',load_models(config.get('models_file')),config.get('web_search',False))
+if window:refresh_capabilities(source_home(),runtime/'codex',load_models(config.get('models_file')),config.get('web_search',False))
 node=pathlib.Path(resolve_node(config.get('node')))
 config['node']=str(node)
 version=subprocess.check_output([str(node),'-p','process.versions.node'],text=True).strip()
@@ -124,6 +126,7 @@ def activate():
            'StandardOutPath':str(runtime/'logs/bridge.jsonl'),'StandardErrorPath':str(runtime/'logs/bridge.stderr.log')}
     atomic_write(agent,plistlib.dumps(plist))
     start_service(expected_version)
+    if not window:return
     # New chats use the app's own provider only once a bridge that serves its
     # route is running; an older one would answer with a login error.
     state=health()

@@ -4,6 +4,8 @@
 Your normal ChatGPT profile (~/.codex) is only read: its settings seed the new
 profile, its plugins are copied, and its model list provides the catalog shape.
 Run again to change settings; it rewrites the isolated profile's config.toml.
+With --picker-only there is no isolated profile: only the picker of your normal
+window gets Claude (scripts/picker.py).
 """
 import argparse
 import json
@@ -89,6 +91,8 @@ def main(argv=None):
     parser.add_argument('--agents-md', choices=['none', 'codex', 'claude'], default='none',
                         help='Give the profile instructions: link ~/.codex/AGENTS.md, or copy ~/.claude/CLAUDE.md once')
     parser.add_argument('--share-skills', action='store_true', help='Link ~/.codex/skills into the profile')
+    parser.add_argument('--picker-only', action=argparse.BooleanOptionalAction, default=previous.get('window') is False,
+                        help='Do not prepare the separate window: use Claude only in the model picker of your normal window')
     parser.add_argument('--app', default=previous.get('app', DEFAULT_APP), help='Path to ChatGPT.app')
     args = parser.parse_args(argv)
     # The app's config.toml names the port, and uninstall finds the service by
@@ -97,25 +101,39 @@ def main(argv=None):
         raise SystemExit('Picker mode is on. Turn it off first (python3 scripts/picker.py uninstall), then change the port or label and turn it on again.')
 
     source, codex = source_home(), runtime/'codex'
-    print('Reading settings and plugins from', source)
     models_file = str(pathlib.Path(args.models).expanduser().resolve()) if args.models else None
     models = load_models(models_file)
-    for p in [runtime, codex, runtime/'user-data', runtime/'sessions', runtime/'logs']:
+    window = [] if args.picker_only else [codex, runtime/'user-data']
+    for p in [runtime, *window, runtime/'sessions', runtime/'logs']:
         p.mkdir(parents=True, exist_ok=True, mode=0o700)
     token_file = runtime/'token'
     if not token_file.exists():
         token_file.write_text(secrets.token_urlsafe(48))
     token_file.chmod(0o600)
+    if not args.picker_only:
+        prepare_window(args, source, codex, models, token_file.read_text().strip())
 
+    launch = {**previous, 'runtime': str(runtime), 'node': shutil.which('node'), 'claude': shutil.which('claude') or previous.get('claude'),
+              'app': args.app, 'port': args.port, 'label': args.label, 'auth': args.auth.replace('-', '_'),
+              'web_search': args.web_search, 'models_file': models_file, 'window': not args.picker_only}
+    (runtime/'launch.json').write_text(json.dumps(launch, indent=2))
+    (runtime/'launch.json').chmod(0o600)
+    print('Prepared', 'the bridge' if args.picker_only else 'the isolated ChatGPT profile', 'in', runtime)
+    if not launch['claude']:
+        print('Claude Code was not found on PATH. Install it, then run this again.')
+
+
+def prepare_window(args, source, codex, models, token):
+    print('Reading settings and plugins from', source)
     source_config = (source/'config.toml').read_text() if (source/'config.toml').exists() else ''
-    config = build_config(source_config, codex=codex, port=args.port, token=token_file.read_text().strip(),
+    config = build_config(source_config, codex=codex, port=args.port, token=token,
                           default_model=models['default'], web_search=args.web_search)
     config = config.replace(str(source/'.tmp/bundled-marketplaces/openai-bundled'), str(codex/'.tmp/bundled-marketplaces/openai-bundled'))
     (codex/'config.toml').write_text(config)
     (codex/'config.toml').chmod(0o600)
     # Chats started on the app's provider resume on it, and without this URL it
     # sends them to OpenAI. install.py and launch.py switch new chats over.
-    set_app_provider(codex, token_file.read_text().strip(), enabled=False, port=args.port)
+    set_app_provider(codex, token, enabled=False, port=args.port)
 
     # Plugin code is copied; authentication, conversations, browser state and
     # Electron storage stay independent of the normal profile.
@@ -124,15 +142,6 @@ def main(argv=None):
         subprocess.run(['/usr/bin/ditto', str(source/'plugins'), str(plugins)], check=True)
     share_instructions(source, codex, args.agents_md, args.share_skills)
     refresh_capabilities(source, codex, models, args.web_search)
-
-    launch = {**previous, 'runtime': str(runtime), 'node': shutil.which('node'), 'claude': shutil.which('claude') or previous.get('claude'),
-              'app': args.app, 'port': args.port, 'label': args.label, 'auth': args.auth.replace('-', '_'),
-              'web_search': args.web_search, 'models_file': models_file}
-    (runtime/'launch.json').write_text(json.dumps(launch, indent=2))
-    (runtime/'launch.json').chmod(0o600)
-    print('Prepared the isolated ChatGPT profile in', runtime)
-    if not launch['claude']:
-        print('Claude Code was not found on PATH. Install it, then run this again.')
 
 
 if __name__ == '__main__':

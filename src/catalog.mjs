@@ -25,7 +25,7 @@ export function pickTemplate(list) {
 }
 
 export function catalogEntries(template,models,{priorityStart=1}={}) {
-  return models.list.map((m,i)=>{
+  return models.list.flatMap((m,i)=>{
     const entry=structuredClone(template);
     // The desktop expects at least one level. A model without an effort
     // setting gets one fixed level, which the bridge does not pass on.
@@ -45,6 +45,8 @@ export function catalogEntries(template,models,{priorityStart=1}={}) {
       supports_reasoning_effort_updates:true});
     const instructions=entry.model_messages?.instructions_template;
     if(instructions)entry.model_messages={...entry.model_messages,instructions_template:instructions.replace(/^You are Codex[^\n]*/,()=>identity(m.display_name))};
-    return entry;
+    // A chat saved on a replaced model keeps its slug. The hidden copy keeps
+    // the chat's settings, and the bridge runs the replacement for it.
+    return [entry,...(m.previous_slugs??[]).map(slug=>({...structuredClone(entry),slug,visibility:'hide'}))];
   });
 }

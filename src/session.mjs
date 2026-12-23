@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {ListToolsRequestSchema, CallToolRequestSchema} from '@modelcontextprotocol/sdk/types.js';
-import {digest, thinkingKind, isCheckpoint, isAgentsRefresh, normalizeTools, mcpResult, systemPrompt, userInput, fitReplay, replayEstimate, replayImageNote, asPrompt, mergeText, steeringPrompt, isResult, isCallResult, isHostCall, isIncoming, newNotes, inputKey, historyItems, historyStamp, historyMarks, historyDifference, extendsHistory, historyEnd, afterStop, stoppedTurnNote, resumeAfterStop, resampledSteer, userStopped, userTurn, timeNote, goalToolNote, otherModelTurns, otherModelAfterStop, OTHER_MODEL_NOTE, outputSchema, ResponseStream, CompactionStream, COMPACTION_REQUEST, COMPLETION_ONLY, COMPLETION_CONTINUE_NOTE, checkpointPrompt, checkpointWithLater, compactLimit, afterWithdrawn, steerItems, loudLines, PLAN_LIMIT_ERRORS, isSafetyFlag, safetyFlagNote, API_FAILED, CLAUDE_EXITED} from './protocol.mjs';
+import {digest, thinkingKind, isCheckpoint, isAgentsRefresh, normalizeTools, mcpResult, systemPrompt, userInput, fitReplay, fitReplayBytes, replayEstimate, replayImageNote, asPrompt, mergeText, steeringPrompt, isResult, isCallResult, isHostCall, isIncoming, newNotes, inputKey, historyItems, historyStamp, historyMarks, historyDifference, extendsHistory, historyEnd, afterStop, stoppedTurnNote, resumeAfterStop, resampledSteer, userStopped, userTurn, timeNote, goalToolNote, otherModelTurns, otherModelAfterStop, OTHER_MODEL_NOTE, outputSchema, ResponseStream, CompactionStream, COMPACTION_REQUEST, COMPLETION_ONLY, COMPLETION_CONTINUE_NOTE, checkpointPrompt, checkpointWithLater, compactLimit, afterWithdrawn, steerItems, loudLines, PLAN_LIMIT_ERRORS, planLimitNote, isSafetyFlag, safetyFlagNote, API_FAILED, CLAUDE_EXITED} from './protocol.mjs';
 import {effortFor, labelFor, startedModelMatches} from './models.mjs';
 import {boundToolImages, assertModelInputFits} from './image-history.mjs';
 import {host} from './platform/index.mjs';
@@ -100,11 +100,26 @@ export function notePlanBlock(bridge,model,info,now=Date.now()) {
   return until;
 }
 export const planBlockedUntil=(bridge,model)=>Math.max(bridge.planBlocks?.get('*')??0,bridge.planBlocks?.get(model.claude_model)??0);
+// With limitApiKeyCommand set, a model that ran into a plan limit runs on that
+// API key until the limit resets, in bridge.planLimits.
+const planLimited=(bridge,model)=>(bridge.planLimits.get(model.claude_model)??0)>Date.now();
+const limitKey=(bridge,model)=>planLimited(bridge,model)&&model.api_key!==false?bridge.auth.limitKey?.()??null:null;
+// Whether a session's last turn ran on an API key. The subscription and a key
+// have separate prompt caches. Records from before 0.3.38 do not say.
+export const ranOnKey=(bridge,auth)=>(auth??bridge.auth.mode)==='api_key';
+const runnerOf=model=>model?.runner??null;
+const sameRunner=(a,b)=>runnerOf(a)?.name===runnerOf(b)?.name;
+// Starts Claude Code, or the program that takes its place for this model.
+function startAgent(bridge,model,args,options) {
+  const runner=runnerOf(model);
+  return runner?host.spawnClaude(process.execPath,[runner.command,...args],options):host.spawnClaude(bridge.claude,args,options);
+}
 // pinned is the model id every internal model choice is set to, or null.
 // follow is the family of an alias entry whose own choice stays open: set, the
 // variable would also decide what the alias starts, and a bridge that keeps
 // running would hold a chat on the old release after Claude Code is updated.
-function claudeEnv(bridge,pinned,follow=null) {
+// Returns the environment and the credential it uses.
+function claudeEnv(bridge,model,pinned,follow=null) {
   const env={...process.env};
   for(const given of Object.keys(env)){const name=host.envName(given);if((name.startsWith('ANTHROPIC_')||name.startsWith('CLAUDE_')||name.startsWith('CODEX_'))&&!KEEP_ENV.has(name))delete env[given];}
   // Claude Code reaches the bridge's tools at 127.0.0.1. With a proxy set and
@@ -113,6 +128,12 @@ function claudeEnv(bridge,pinned,follow=null) {
   const direct=[...new Set([...names.flatMap(name=>env[name].split(/[\s,]+/)),'127.0.0.1','localhost'])].filter(Boolean).join(',');
   for(const name of names)delete env[name];
   env.NO_PROXY=direct;if(process.platform!=='win32')env.no_proxy=direct;
+  // A runner signs in by itself. It gets a folder of its own and no Claude credential.
+  const runner=runnerOf(model);
+  if(runner) {
+    env.BRIDGE_RUNNER_STATE=path.join(bridge.stateDir,runner.name);fs.mkdirSync(env.BRIDGE_RUNNER_STATE,{recursive:true,mode:0o700});
+    return {env,auth:runner.name};
+  }
   if(pinned)Object.assign(env,{ANTHROPIC_DEFAULT_FABLE_MODEL:pinned,ANTHROPIC_DEFAULT_OPUS_MODEL:pinned,ANTHROPIC_DEFAULT_SONNET_MODEL:pinned,ANTHROPIC_DEFAULT_HAIKU_MODEL:pinned,CLAUDE_CODE_SUBAGENT_MODEL:pinned});
   if(follow)delete env[`ANTHROPIC_DEFAULT_${follow.toUpperCase()}_MODEL`];
   Object.assign(env,{CLAUDE_CODE_DISABLE_AUTO_MEMORY:'1',DISABLE_AUTOUPDATER:'1',
@@ -157,9 +178,13 @@ function claudeEnv(bridge,pinned,follow=null) {
   if(bridge.auth.mode==='api_key') {
     const key=bridge.auth.apiKey();
     if(!key)throw new Error('API key mode is on, but no ANTHROPIC_API_KEY is available to the bridge.');
-    env.ANTHROPIC_API_KEY=key;
+    env.ANTHROPIC_API_KEY=key;return {env,auth:'api_key'};
   }
-  return env;
+  const key=limitKey(bridge,model);
+  if(key){env.ANTHROPIC_API_KEY=key;return {env,auth:'api_key'};}
+  const token=bridge.auth.token?.()??null;
+  if(token)env.CLAUDE_CODE_OAUTH_TOKEN=token;
+  return {env,auth:token?'auth_token':'claude_login'};
 }
 export class Session {
   constructor(bridge, key) {
@@ -189,6 +214,14 @@ export class Session {
     this.mcp.setRequestHandler(CallToolRequestSchema, async(req,extra)=> {
       const {name, arguments: args={}} = req.params;
       if(this.idleJob&&!this.child)return {isError:true,content:[{type:'text',text:'Not run: the host is compacting this conversation.'}]};
+      if(runnerOf(this.runModel)) {
+        // Claude Code answers an unknown tool name itself. A runner's agent may send it on.
+        if(!this.tools.some(t=>t.name===name)){this.log('unknown_tool',{name});return {isError:true,content:[{type:'text',text:`Unknown tool ${name}. The host's tools are: ${this.tools.map(t=>t.name).join(', ')}.`}]};}
+        // An agent's own stream can report a call with its long strings cut
+        // short. This request holds the whole call, so the runner gets a copy
+        // to report the call from.
+        if(this.mcp===relay&&this.child?.stdin.writable)this.child.stdin.write(JSON.stringify({type:'host_call',name,arguments:args})+'\n');
+      }
       let call;
       try {
         call = await this.matchCall(name,args,extra.signal);
@@ -379,13 +412,15 @@ export class Session {
     }
     const model=this.bridge.models.get(record.model);
     if(!model||record.effort===undefined||!record.toolSet||!prompt||digest(prompt)!==record.instructions)return {reason:'session_settings_unknown'};
+    if(runnerOf(model))return {reason:'runner_unsupported'};
     if(!extendsHistory(input,record.history))return {reason:'history_differs'};
     const tools=read(path.join('tool-sets',`${record.toolSet}.json`));
     if(!tools)return {reason:'tool_list_missing'};
     const extra=record.inflight?afterStop(input,record.history,record.stop.seen,record.delivered):input.slice(historyEnd(input,record.history));
     // The record was last saved when the session's turn ended or was stopped. A
     // turn stopped just now last used the cache at its latest response.
-    const cold=Date.now()-(used??fs.statSync(path.join(this.bridge.stateDir,`${id}.json`)).mtimeMs)>CACHE_TTL_MS;
+    // A chat saved on a replaced model runs its replacement, which has no cache yet.
+    const cold=model.slug!==record.model||Date.now()-(used??fs.statSync(path.join(this.bridge.stateDir,`${id}.json`)).mtimeMs)>CACHE_TTL_MS;
     // A summary from Claude Code's /compact, written before 0.3.35, stands in
     // for the conversation once the cache has expired.
     const summary=!used&&cold&&!record.inflight&&record.idle?.claudeId&&record.idle.cacheAt===record.cacheAt&&Date.now()-record.idle.at>CACHE_TTL_MS?record.idle:null;
@@ -401,7 +436,7 @@ export class Session {
   // checkpoint as before.
   compactFirst({body,model}) {
     const idle=this.record.idle;
-    if(!idle?.checkpoint||!this.record.started||this.record.inflight||this.resumeItems||this.truncate)return false;
+    if(!idle?.checkpoint||!this.record.started||this.record.inflight||this.resumeItems||this.truncate||runnerOf(model))return false;
     if(idle.cacheAt!==this.record.cacheAt||Date.now()-idle.at<=CACHE_TTL_MS)return false;
     if(body.__bridge_checkpoint_asked||body.__bridge_kind!=='turn'||!userTurn(body.input))return false;
     this.log('idle_compaction_used',{before:idle.before,after:idle.after,idle_minutes:Math.round((Date.now()-idle.cacheAt)/60000),compact_first:true});
@@ -418,7 +453,7 @@ export class Session {
   // changes nothing.
   compactBeforeRebuild({body,model}) {
     const minTokens=this.bridge.idle?.minTokens;
-    if(!this.record.lost||!minTokens||body.__bridge_subagent)return false;
+    if(!this.record.lost||!minTokens||runnerOf(model)||body.__bridge_subagent)return false;
     if(body.__bridge_checkpoint_asked||body.__bridge_kind!=='turn'||!userTurn(body.input))return false;
     const estimate=replayEstimate(body.input);
     if(estimate<minTokens)return false;
@@ -467,9 +502,16 @@ export class Session {
     if(r.cacheAt!==candidate.cacheAt||!idleEligible(r,this.bridge.idle?.minTokens))return skip('session_changed');
     const read=file=>{try{return fs.readFileSync(path.join(this.bridge.stateDir,file),'utf8');}catch{return null;}};
     const model=this.bridge.models.get(r.model),prompt=read(`${this.id}.system.txt`),tools=r.toolSet?read(path.join('tool-sets',`${r.toolSet}.json`)):null;
+    // An entry that names a full model id runs exactly that model.
+    if(model&&!model.family)r.activeModel??=model.claude_model;
     if(!model||!r.activeModel||r.effort===undefined||!prompt||digest(prompt)!==r.instructions||!tools)return skip('session_settings_unknown');
+    // The cache belongs to the replaced model, so a summary would cost a full write.
+    if(model.slug!==r.model)return skip('model_replaced');
+    if(runnerOf(model))return skip('runner_unsupported');
     // The plan rejects every request until its limit resets.
-    if(this.bridge.auth.mode!=='api_key'&&planBlockedUntil(this.bridge,model)>Date.now())return skip('plan_limit');
+    const onKey=ranOnKey(this.bridge,r.auth);
+    if(!onKey&&planBlockedUntil(this.bridge,model)>Date.now())return skip('plan_limit');
+    if(onKey!==(this.bridge.auth.mode==='api_key'||!!limitKey(this.bridge,model)))return skip('credential_changed');
     const stop=r.stop;
     let finished;this.idleJob=new Promise(resolve=>{finished=resolve;});this.idleCancelled=false;
     const started=Date.now();
@@ -491,14 +533,15 @@ export class Session {
     // The flags of a turn, so the request reads the session's cache.
     const args=[...claudeArgs(model.claude_model,r.effort,this.writeMcpConfig(),systemFile),'--disable-slash-commands','--resume',r.claudeId,'--fork-session'];
     // An alias is pinned to the model the session last ran, whose cache this reads.
-    const child=host.spawnClaude(this.bridge.claude,args,{cwd:this.bridge.claudeCwd,env:claudeEnv(this.bridge,r.activeModel),stdio:['pipe','pipe','pipe']});
+    const {env,auth}=claudeEnv(this.bridge,model,r.activeModel);
+    const child=startAgent(this.bridge,model,args,{cwd:this.bridge.claudeCwd,env,stdio:['pipe','pipe','pipe']});
     this.idleChild=child;
     return new Promise((resolve,reject)=>{
       let at=null,ok=false,problem='',stderr='',usage=null,message,text='';
       const timer=setTimeout(()=>{problem='timed out';host.stopClaude(child,'SIGTERM');},IDLE_COMPACT_TIMEOUT_MS);timer.unref();
       createInterface({input:child.stdout}).on('line',line=>{
         let m;try{m=JSON.parse(line);}catch{return;}
-        if(m.type==='rate_limit_event'&&this.bridge.auth.mode!=='api_key')this.notePlanUse(m.rate_limit_info,model);
+        if(m.type==='rate_limit_event'&&auth!=='api_key')this.notePlanUse(m.rate_limit_info,model);
         if(m.type==='system'&&m.subtype==='init') {
           if(m.model!==r.activeModel){problem=`Claude Code started ${m.model} instead of ${r.activeModel}.`;host.stopClaude(child,'SIGTERM');}
           // Claude Code sends the request, which reads the cache, right after init.
@@ -584,6 +627,9 @@ export class Session {
     // The desktop keeps one model for a turn. A different model while a
     // native process waits on a tool result restarts from the transcript.
     if(this.child&&this.record.model!==model.slug)await this.reset('model_changed');
+    // Claude Code and a runner keep separate native sessions. A chat that moves
+    // from one to the other starts again from the desktop's transcript.
+    if(this.record.model&&(this.record.started||this.resumeItems)&&!sameRunner(this.bridge.models.get(this.record.model),model))await this.reset('runner_changed');
     // The first process to start an alias reports its version, which renames
     // the model. A process keeps the name it started with, or its next tool
     // result would look like changed instructions and rebuild the session.
@@ -620,10 +666,11 @@ export class Session {
     // A chat title runs on the catalog's title model. The response names the
     // model the desktop asked for, so the desktop sees no change of model.
     const named=body.model??model.slug;
-    this.stream=body.__bridge_compaction?new CompactionStream(res,this.bridge.token,named):new ResponseStream(res,named);this.textIndices=[];this.narration.clear();this.usage={input_tokens:0,output_tokens:0,total_tokens:0};
+    this.stream=body.__bridge_compaction?new CompactionStream(res,this.bridge.token,named,body.__bridge_transcript):new ResponseStream(res,named);this.textIndices=[];this.narration.clear();this.usage={input_tokens:0,output_tokens:0,total_tokens:0};
     this.stream.onComplete=onComplete;this.stream.final=!!body.__bridge_final_errors;
     this.streamInput=originalInput;
     const activeStream=this.stream;
+    const context=this.current={body,originalInput,model,name,prompt,activeStream};
     res.on('close',()=> {if(!activeStream.finished && this.stream===activeStream)this.cancel('Desktop cancelled or disconnected.');});
     if(gone()){this.cancel('Desktop cancelled or disconnected.');return;}
     if(this.child) {
@@ -653,7 +700,7 @@ export class Session {
       if(held)this.emitCalls([held]);
       return;
     }
-    await this.launch({body,originalInput,model,name,prompt,activeStream});
+    await this.launch(context);
   }
   // Starts Claude Code for the request's turn.
   async launch(context) {
@@ -690,9 +737,10 @@ export class Session {
       // A compacted context is history too, even when the compaction kept only
       // the user's messages.
       const replay=body.input.some(x=>x.role==='assistant'||isCallResult(x)||['function_call','custom_tool_call'].includes(x.type)&&!isHostCall(x)||isCheckpoint(x));
-      const fitted=replay?fitReplay(body.input):{items:body.input};
+      const maxBytes=runnerOf(model)?.replay_bytes;
+      const fitted=!replay?{items:body.input}:maxBytes?fitReplayBytes(body.input,maxBytes):fitReplay(body.input);
       input=[...userInput(fitted.items,{replay}),...(replay?replayImageNote(fitted.items):[])];
-      if(replay)this.log('history_import',{reason:'new_or_compacted_context',...(fitted.outputs||fitted.dropped?{estimate:fitted.before,fitted:fitted.after,outputs_left_out:fitted.outputs,items_left_out:fitted.dropped}:{})});
+      if(replay)this.log('history_import',{reason:'new_or_compacted_context',...(fitted.outputs||fitted.dropped?{estimate:fitted.before,fitted:fitted.after,outputs_left_out:fitted.outputs,items_left_out:fitted.dropped}:{}),...(fitted.bytes!==undefined?{bytes:fitted.bytes}:{})});
     }
     // A message the desktop resent mid-response is a mid-turn message, which gets no time note.
     const steered=!fork&&this.resumeItems&&!this.otherAfterStop&&resampledSteer(this.resumeItems,this.record.stop?.reason);
@@ -723,17 +771,22 @@ export class Session {
     // refuses when the dropped part holds anything but the named turn, such as
     // a queued message or another turn.
     const truncate=this.truncate;this.truncate=null;
+    // Once Claude Code has reported the model an alias starts, the other
+    // internal model choices are pinned to it, so one model does all the work.
+    // A fork that reads a warm cache runs the exact model that wrote it.
+    const warm=fork&&!fork.cold?fork.activeModel:null;
+    const {env,auth}=claudeEnv(this.bridge,runModel,warm??this.bridge.resolvedModels.get(runModel.slug)??(runModel.family?null:runModel.claude_model),warm?null:runModel.family);
     // A checkpoint written while the thread was idle replaces the conversation
     // only once the cache it was written from has expired. Until then the
-    // full conversation costs no more to resume. Another model cannot read
-    // that cache, so its turn starts from the checkpoint at once: a chat that
+    // full conversation costs no more to resume. Another model or credential
+    // cannot read that cache, so its turn starts from the checkpoint at once: a chat that
     // changed model 55 minutes after its summary wrote 270k tokens again.
     const idle=!fork&&this.record.idle;let fromCheckpoint=false;
     if(idle) {
       delete this.record.idle;
       // An alias that moved to a new release is another model too.
       const now=this.bridge.resolvedModels.get(runModel.slug);
-      const cacheLost=previous&&previous!==runModel.slug||now&&this.record.activeModel&&now!==this.record.activeModel?'model':null;
+      const cacheLost=previous&&previous!==runModel.slug||now&&this.record.activeModel&&now!==this.record.activeModel?'model':ranOnKey(this.bridge,this.record.auth)!==(auth==='api_key')?'credential':null;
       // A stopped turn resumes after a checkpoint written where it stopped.
       const stoppedHere=!!this.resumeItems&&!!this.record.stop?.cacheAt&&this.record.stop.cacheAt===idle.cacheAt&&!!idle.checkpoint;
       const reason=this.resumeItems&&!stoppedHere||truncate||!this.record.started||idle.cacheAt!==this.record.cacheAt?'session_changed':!cacheLost&&Date.now()-idle.at<=CACHE_TTL_MS?'cache_warm':null;
@@ -765,11 +818,6 @@ export class Session {
       ...(this.schema?['--json-schema',JSON.stringify(this.schema)]:[]),
       ...(fork?['--resume',fork.claudeId,'--fork-session']:[(this.record.started||this.resumeItems)&&!fromCheckpoint?'--resume':'--session-id',this.record.claudeId]),
       ...(truncate?['--resume-session-at',truncate.at,'--resume-drops-turn',truncate.prompt]:[])];
-    // Once Claude Code has reported the model an alias starts, the other
-    // internal model choices are pinned to it, so one model does all the work.
-    // A fork that reads a warm cache runs the exact model that wrote it.
-    const warm=fork&&!fork.cold?fork.activeModel:null;
-    const env=claudeEnv(this.bridge,warm??this.bridge.resolvedModels.get(runModel.slug)??(runModel.family?null:runModel.claude_model),warm?null:runModel.family);
     // Nothing reads a fork's cache afterwards. Once the session's own cache
     // has expired, writing one costs twice the plain input price for the whole
     // conversation, 441k tokens in one compaction of an idle thread.
@@ -781,11 +829,13 @@ export class Session {
     // Claude Code carries a session's usage totals across --resume and forks,
     // so models the session ran on before are expected in them.
     if(fork){this.record.ranModels=[...new Set([...(this.record.ranModels??[]),...fork.ranModels])];this.record.nativeUsageBy=fork.usage;}
-    this.runModel=runModel;this.activeModel=null;this.label=name;
-    this.child=host.spawnClaude(this.bridge.claude,args,{cwd:this.bridge.claudeCwd,env,stdio:['pipe','pipe','pipe']});
+    this.runModel=runModel;this.activeModel=null;this.label=name;this.auth=auth;
+    // The tools in full, for an agent that keeps their descriptions out of its prompt.
+    if(runnerOf(runModel)){env.BRIDGE_RUNNER_TOOLS=path.join(this.bridge.stateDir,`${this.id}.runner-tools.json`);fs.writeFileSync(env.BRIDGE_RUNNER_TOOLS,JSON.stringify(this.tools.map(({name,description,inputSchema})=>({name,description,inputSchema}))),{mode:0o600});}
+    this.child=startAgent(this.bridge,runModel,args,{cwd:this.bridge.claudeCwd,env,stdio:['pipe','pipe','pipe']});
     this.stopping=false;
     const child=this.child;this.stderr='';this.nativeCalls=[];this.ready=false;this.forked=!!fork;
-    this.steers.clear();this.ack=null;this.deferredStop=null;this.lastAssistant=null;this.apiError=null;this.refusal=null;this.truncating=!!truncate;this.apiStarted=false;this.apiContext=null;this.planLimit=null;this.titleStalled=false;this.forkTooLong=false;
+    this.steers.clear();this.ack=null;this.deferredStop=null;this.lastAssistant=null;this.apiError=null;this.refusal=null;this.truncating=!!truncate;this.apiStarted=false;this.apiContext=null;this.planLimit=null;this.limitError=null;this.limitRetry=false;this.titleStalled=false;this.forkTooLong=false;
     // Where a withdrawn turn returns to: the end of the last completed turn.
     // A truncating resume keeps the same point.
     if(!truncate)this.record.settled=!fork&&this.record.started&&!this.record.inflight&&this.record.turnEnd?{history:this.record.history,at:this.record.turnEnd}:null;
@@ -797,7 +847,7 @@ export class Session {
     // Whether Claude has started any reply in this turn, across the runs that resume it.
     if(!fork&&!this.resumeItems)this.record.answered=false;
     this.record.delivered=[];this.record.stop=null;this.record.inflight=true;this.save();
-    this.log('claude_start',{model:runModel.slug,claude_model:runModel.claude_model,resume:!!(this.record.started||this.resumeItems)&&!fromCheckpoint,effort,auth:this.bridge.auth.mode,...(fromCheckpoint?{from_checkpoint:true}:{})});
+    this.log('claude_start',{model:runModel.slug,claude_model:runModel.claude_model,resume:!!(this.record.started||this.resumeItems)&&!fromCheckpoint,effort,auth,...(fromCheckpoint?{from_checkpoint:true}:{})});
     child.stderr.on('data',chunk=>{this.stderr=(this.stderr+chunk.toString()).slice(-4000);});
     createInterface({input:child.stdout}).on('line',line=>{
       try{this.onEvent(JSON.parse(line));}catch(error){this.fail(error.message);}
@@ -810,13 +860,16 @@ export class Session {
       // Claude Code refused to drop the withdrawn turn, or ended before init:
       // this request rebuilds instead.
       const refused=!lost&&!!truncate&&!this.ready&&!this.stopping&&this.stream===activeStream&&!activeStream.finished;
+      // The stream is the latest request's, which a tool result may have started.
+      const limited=this.limitRetry&&!this.stopping&&!!this.stream&&!this.stream.finished;
       // A title request the bridge stopped because no reply had started.
       const stalled=this.titleStalled&&this.stream===activeStream&&!activeStream.finished;
       // A compaction fork that did not fit the model's window.
       const tooLong=this.forkTooLong&&!this.stopping&&this.stream===activeStream&&!activeStream.finished;
       if(refused)this.log('withdrawn_turn_refused',{code,signal,message:(this.refusal||this.stderr).slice(0,300)});
+      else if(limited)this.log('plan_limit_retry',{model:this.runModel.slug});
       else if(stalled||tooLong||lost);
-      else if(this.stream&&!this.stream.finished)this.fail(`Claude Code exited before completion (${code??signal}). ${this.stderr}`);
+      else if(this.stream&&!this.stream.finished)this.fail(`${runnerOf(this.runModel)?.label??'Claude Code'} exited before completion (${code??signal}). ${this.stderr}`);
       // Claude Code exited on its own while the host ran a tool: 2 of 3 turns
       // cut off by a restart in the separate-window bridge's log, where the
       // restart signalled Claude Code 2.5 s before the bridge. It records the
@@ -827,6 +880,7 @@ export class Session {
       this.exiting=null;this.lastUsed=Date.now();resolve();
       if(refused)this.relaunch(context);
       if(lost){context.noFork=true;this.relaunch(context,'native_session_missing');}
+      if(limited)this.resumeOnApiKey();
       if(stalled)this.relaunch(context,'title_retry');
       if(tooLong){context.noFork=true;this.relaunch(context,'compaction_too_long');}
     }));
@@ -860,6 +914,14 @@ export class Session {
     try {
       await this.reset(reason);
       Object.assign(this.record,{imageCutoff,userImageCutoff,toolSet,...(reason==='native_session_missing'?{lost:true}:{})});this.save();
+      if(this.stream===context.activeStream&&!context.activeStream.finished)await this.launch(context);
+    } catch(error){if(this.stream===context.activeStream)this.fail(error.message);}
+  }
+  // The turn that met a plan limit resumes on the API key, in the same response.
+  async resumeOnApiKey() {
+    const context=this.current;
+    try {
+      await this.resumeOrRecover({...context.body,input:context.originalInput});
       if(this.stream===context.activeStream&&!context.activeStream.finished)await this.launch(context);
     } catch(error){if(this.stream===context.activeStream)this.fail(error.message);}
   }
@@ -904,7 +966,7 @@ export class Session {
       // Claude Code reports an API error as a synthetic message with the error's kind.
       if(msg.message.model==='<synthetic>'&&msg.error) {
         this.apiError=msg.error;
-        if(PLAN_LIMIT_ERRORS.has(msg.api_error))this.planLimit=msg.api_error_params?.rate_limit_info??{};
+        if(PLAN_LIMIT_ERRORS.has(msg.api_error)){this.planLimit=msg.api_error_params?.rate_limit_info??{};this.limitError=msg.api_error;}
       }
       else if(msg.uuid){this.lastAssistant=msg.uuid;this.record.answered=true;}
       for(const c of msg.message.content??[])if(c.type==='tool_use') {
@@ -948,7 +1010,8 @@ export class Session {
         // read from and wrote to the prompt cache. cache_write_5m is the part
         // written with the 5-minute lifetime, which the bridge does not expect.
         const short=u.cache_creation?.ephemeral_5m_input_tokens??0;
-        this.log('api_request',{model:this.activeModel,auth:this.bridge.auth.mode,ttft_ms:msg.ttft_ms,input:u.input_tokens??0,cache_read:u.cache_read_input_tokens??0,cache_write:u.cache_creation_input_tokens??0,...(short?{cache_write_5m:short}:{})});
+        // A runner can report a request's usage when its response ends (bridge_usage).
+        if(!e.message.bridge_runner)this.log('api_request',{model:this.activeModel,auth:this.auth,ttft_ms:msg.ttft_ms,input:u.input_tokens??0,cache_read:u.cache_read_input_tokens??0,cache_write:u.cache_creation_input_tokens??0,...(short?{cache_write_5m:short}:{})});
       }
       if(e.type==='content_block_start'&&e.content_block.type==='text') {
         this.currentText=this.stream.startText();this.textIndices.push(this.currentText);
@@ -973,7 +1036,13 @@ export class Session {
         if(this.currentText==null){this.currentText=this.stream.startText();this.textIndices.push(this.currentText);}
         this.stream.text(this.currentText,e.delta.text);this.responseText+=e.delta.text;
       }
-      if(e.type==='message_delta') {this.stopReason=e.delta.stop_reason;this.usage.output_tokens=e.usage?.output_tokens??0;if(this.apiContext)this.apiContext.output=this.usage.output_tokens;}
+      if(e.type==='message_delta') {this.stopReason=e.delta.stop_reason;this.usage.output_tokens=e.usage?.output_tokens??0;if(this.apiContext)this.apiContext.output=this.usage.output_tokens;
+        const u=e.bridge_usage;
+        if(u) {
+          this.usage.input_tokens=(u.input_tokens??0)+(u.cache_read_input_tokens??0);this.usage.input_tokens_details={cached_tokens:u.cache_read_input_tokens??0};
+          this.log('api_request',{model:this.activeModel,auth:this.auth,input:u.input_tokens??0,cache_read:u.cache_read_input_tokens??0,cache_write:0});
+        }
+      }
       if(e.type==='message_stop') {
         const calls=this.nativeCalls.filter(x=>!x.emitted);
         // A search the bridge runs is a tool call too, though not the host's.
@@ -1017,7 +1086,7 @@ export class Session {
           const child=this.child;this.exiting=this.childDone;child.stdin.end();this.reap(child);
           return;
         }
-        if(this.planLimit&&this.bridge.auth.mode!=='api_key')notePlanBlock(this.bridge,this.runModel,this.planLimit);
+        if(this.planLimit&&this.auth!=='api_key'&&this.continueAtLimit(said))return;
         if(isSafetyFlag(said)&&!(this.stream instanceof CompactionStream)) {
           this.log('safety_flag',{model:this.runModel.slug});
           throw new Error(safetyFlagNote(this.runModel,this.bridge.models,said));
@@ -1029,7 +1098,7 @@ export class Session {
       // Claude ended the turn on the browser tool's completion line alone, so
       // the user has no reply. Claude Code takes the note as the next turn in
       // the same process, and the desktop's response stays open for it.
-      if(!this.completionNudged&&!this.schema&&this.stream&&!this.stream.finished&&!(this.stream instanceof CompactionStream)&&this.stopReason==='end_turn'&&COMPLETION_ONLY.test(this.responseText??'')&&this.child?.stdin.writable) {
+      if(!this.completionNudged&&!runnerOf(this.runModel)&&!this.schema&&this.stream&&!this.stream.finished&&!(this.stream instanceof CompactionStream)&&this.stopReason==='end_turn'&&COMPLETION_ONLY.test(this.responseText??'')&&this.child?.stdin.writable) {
         this.completionNudged=true;this.log('completion_line_continued',{});
         this.child.stdin.write(JSON.stringify({type:'user',uuid:randomUUID(),client_composed:true,message:{role:'user',content:[{type:'text',text:COMPLETION_CONTINUE_NOTE}]},session_id:this.record.claudeId,parent_tool_use_id:null})+'\n');
         return;
@@ -1043,7 +1112,7 @@ export class Session {
       const total=nativeUsage(msg.modelUsage?.[this.activeModel]);
       const totals=usageBy(this.record);
       const used=usageSince(total,totals[this.activeModel]??(ranBefore?null:ZERO_USAGE));
-      this.record.started=true;this.record.inflight=false;this.record.seen=this.pendingSeen;this.record.turnEnd=this.lastAssistant;
+      this.record.started=true;this.record.inflight=false;this.record.seen=this.pendingSeen;this.record.turnEnd=this.lastAssistant;this.record.auth=this.auth;
       this.record.contextTokens=this.usage.input_tokens+this.usage.output_tokens;this.record.cacheAt=this.cacheAt??Date.now();
       // An idle compaction runs this model again, so it reads this turn's cache.
       this.record.activeModel=this.activeModel;this.record.nativeUsageBy={...totals,...(total?{[this.activeModel]:total}:{})};delete this.record.nativeUsage;this.save();
@@ -1056,7 +1125,29 @@ export class Session {
     }
     // Claude Code 2.1.321 names the HTTP status error_status and the kind of error in error.
     if(msg.type==='system'&&msg.subtype==='api_retry')this.log('upstream_retry',{attempt:msg.attempt,max:msg.max_retries,status:msg.error_status??null,error:typeof msg.error==='string'?msg.error.slice(0,40):undefined,delay_ms:msg.retry_delay_ms});
-    if(msg.type==='rate_limit_event'&&this.bridge.auth.mode!=='api_key')this.notePlanUse(msg.rate_limit_info);
+    // A runner asked its agent to go on, or left the middle of a message out.
+    if(msg.type==='system'&&msg.subtype==='runner_continue')this.log('runner_continue',{reason:msg.reason});
+    if(msg.type==='system'&&msg.subtype==='runner_input_cut')this.log('runner_input_cut',{bytes:msg.bytes,left_out:msg.left_out});
+    if(msg.type==='rate_limit_event'&&this.auth!=='api_key')this.notePlanUse(msg.rate_limit_info);
+  }
+  // A plan limit (session, weekly, per model, or a used-up model allowance).
+  // With limitApiKeyCommand set, the model runs on that key until the limit
+  // resets, and this turn resumes there once Claude Code exits. A model the
+  // key cannot run stops with a note, and continues on the plan after the reset.
+  continueAtLimit(said) {
+    const until=notePlanBlock(this.bridge,this.runModel,this.planLimit);
+    if(!this.bridge.auth.limitKey)return false;
+    const detail={model:this.runModel.slug,limit:this.planLimit.rateLimitType??null,error:this.limitError,until:new Date(until).toISOString()};
+    if(this.runModel.api_key===false) {
+      this.log('plan_limit_stop',detail);
+      throw new Error(planLimitNote(this.runModel,this.bridge.models,this.planLimit,said));
+    }
+    if(!this.bridge.auth.limitKey())return false;
+    this.bridge.planLimits.set(this.runModel.claude_model,until);
+    this.log('plan_limit',detail);
+    this.limitRetry=true;
+    const child=this.child;this.exiting=this.childDone;child.stdin.end();this.reap(child);
+    return true;
   }
   // Claude Code reports the plan's limits after each request. The log gets a
   // line when a window's use moves by a whole percent or its status changes.
@@ -1136,12 +1227,12 @@ export class Session {
   saveStop(reason,{unseen=[...this.queued.values()].flatMap(q=>q.keys),replied=!!this.stream,...detail}={}) {
     const sent=this.nativeCalls.filter(c=>c.emitted&&!c.tool.local&&!this.record.delivered?.includes(c.id)).length;
     // A turn stopped after it reached the API can be compacted while idle, at
-    // the size and cache time of its last request.
+    // the size, cache time and credential of its last request.
     const cacheAt=this.apiStarted&&this.cacheAt&&!(this.stream instanceof CompactionStream)?this.cacheAt:null;
     this.record.stop={reason,seen:this.pendingSeen.filter(k=>!unseen.includes(k)),sent,answered:this.record.answered!==false,...(cacheAt?{cacheAt,at:Date.now()}:{}),...detail};if(replied)this.record.lastReplyAt=Date.now();
     // An idle compaction runs the model that wrote the cache. The totals of the
     // model that ran before are kept under its own id.
-    if(cacheAt)Object.assign(this.record,{nativeUsageBy:usageBy(this.record),nativeUsage:undefined,activeModel:this.activeModel??this.record.activeModel,cacheAt,contextTokens:(this.apiContext?.input??0)+(this.apiContext?.output??0)});
+    if(cacheAt)Object.assign(this.record,{nativeUsageBy:usageBy(this.record),nativeUsage:undefined,activeModel:this.activeModel??this.record.activeModel,auth:this.auth,cacheAt,contextTokens:(this.apiContext?.input??0)+(this.apiContext?.output??0)});
     this.save();
     if(cacheAt)this.bridge.idle?.note(this);
   }
