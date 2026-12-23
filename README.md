@@ -22,7 +22,6 @@ The full recording, 58 seconds: [docs/demo.mp4](docs/demo.mp4)
 
 - The bridge runs the official, unmodified Claude Code with your own login.
 - It never reads, copies or forwards your Claude credentials.
-- For heavy use, switch to an Anthropic API key (see "Claude login or API key" under [Configuration](#configuration)).
 
 ### Does it change anything for GPT?
 
@@ -303,7 +302,7 @@ python3 scripts/setup.py --models ~/my-claude-models.json
 
 - By default the bridge runs the unmodified `claude` binary with your normal Claude Code login.
 - It never reads Claude Code's credentials, and it clears inherited `ANTHROPIC_*` and `CLAUDE_*` variables (except `CLAUDE_CONFIG_DIR`) so nothing else changes the account or endpoint. Bedrock, Vertex and custom endpoint setups therefore don't apply.
-- For heavy use, an Anthropic API key is the better fit: Anthropic's plan limits assume ordinary, individual use of Claude Code. In API key mode Claude Code uses the key instead of your login.
+- You can use an Anthropic API key instead. In API key mode Claude Code uses the key and not your login.
 - In both modes the bridge asks Claude Code for the one-hour prompt cache (`CLAUDE_CODE_PROMPT_CACHE_TTL=1h`). On an API key Claude Code would otherwise use 5 minutes, and a chat left for longer would be written to the cache again in full. The API bills one-hour cache writes at a higher rate than 5-minute writes.
 
 ```sh
