@@ -15,7 +15,7 @@ Everything here except the history path is off until a models file or `settings.
 - **The path of the full history in each summary.** The app keeps a chat's whole history in its own files across context windows. Each summary now ends with their path and a search command, and Claude looks up what the summary left out.
 - **Picker only (`setup.py --picker-only`).** Leaves out the separate window's profile.
 
-Checked on macOS with ChatGPT 26.1218, Claude Code 2.1.356, GPT and Gemini, on the real logins:
+Checked on macOS with ChatGPT 26.1215.61830, Claude Code 2.1.354, GPT and Gemini, on the real logins:
 
 - All 26 steps of `e2e/picker-live.mjs` pass.
 - An install of 0.3.37 updated to 0.3.38 with the picker on, and uninstalling put `config.toml` back byte for byte.
