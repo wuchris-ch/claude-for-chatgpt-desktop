@@ -33,7 +33,7 @@
     "test:live": "node e2e/live.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
-    "ws": "8.22.1"
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "ws": "8.23.4"
   }
 }
