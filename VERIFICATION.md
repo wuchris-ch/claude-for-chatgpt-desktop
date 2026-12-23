@@ -10,7 +10,7 @@ Checked with Windows 11 Pro (build 26300), ChatGPT 26.1218.5643 (Codex runtime 0
 
 | Check | What was real | Result |
 |---|---|---|
-| `npm run test:node` | Neither Claude Code nor OpenAI | 301 pass. The tests for the separate window and for Unix signals are skipped on Windows |
+| `npm run test:node` | Neither Claude Code nor OpenAI | 303 pass. The tests for the separate window and for Unix signals are skipped on Windows |
 | `test/windows-install.test.mjs` with `WINDOWS_INSTALL_TEST=1` | Scheduled Task, service, installer and uninstaller, in a folder with a space and an accent in its name | Install, update, an update that cannot start, and uninstall pass. `config.toml` came back byte for byte |
 | `e2e/picker-live.mjs` | The app's runtime, GPT and Claude Code, on the real logins | All pass: switching both ways, tool calls, compaction on each side, Stop then continue, a message sent while Claude works, images, web search, image generation, and an idle chat |
 | Every Claude entry | The app's runtime and the installed service | Fable 5.2, Opus 5.6, Opus 5.5, Sonnet 5.6 and Haiku 5.5 answered, and so did GPT |
@@ -24,6 +24,11 @@ Checked with Windows 11 Pro (build 26300), ChatGPT 26.1218.5643 (Codex runtime 0
 - **Windows ends a process at once, whatever signal is named.** Claude Code then loses the end of its session. The bridge now sends Claude Code an interrupt message and closes its input, and ends the process tree only if that does not work. The service stops through a local request that needs the bridge's token.
 - **Claude wrote Unix commands.** The app runs PowerShell on Windows, so Claude's tool notes there describe PowerShell, including that the app refuses `Remove-Item -Recurse -Force`.
 - **A proxy setting cut Claude off from its tools.** With `HTTPS_PROXY` set and no exception for 127.0.0.1, Claude Code asked the proxy for the bridge's tools. The bridge now adds that exception, on both systems.
+- **Windows can reserve the bridge's port.** Hyper-V and WSL reserve blocks of 100 ports that can change at a restart, and this PC had one at 19229 to 19328. A bridge on a reserved port could never start, and GPT stopped with it. After repeated failures the service now moves the bridge and the app's setting to a free port.
+- **The service depended on the PC's Node.js.** Removing Node.js, or a version manager moving it, would have ended the bridge. Each release now has its own copy of `node.exe`.
+- **UTF-8 files read as garbled text.** The app runs Windows PowerShell 5.1, where `Get-Content` turned `café` into `cafÃ©`. Claude's shell notes now say to add `-Encoding UTF8`.
+- **A visual named by a plain Windows path stayed text.** `C:\new\a.html` with single backslashes is not valid JSON, or is another path. The bridge now reads it as the path it is meant to be.
+- **Also checked, with nothing to fix:** `@C:\path` in a message does not pull the file in, a visual shows inline, and a 600 MB chat is answered.
 
 **Not tested:** a clean Windows account or PC, a restart of the PC, sleep and wake, a plan limit, an update of the ChatGPT app while the bridge runs, the in-app browser and Stop by hand in the app window, WSL, the private Node.js download, and API key mode with a real key. The Python tests cover the Mac installer and are not run on Windows.
 

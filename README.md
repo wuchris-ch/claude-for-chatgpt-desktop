@@ -4,14 +4,21 @@
 
 ![Recording of the ChatGPT desktop app: choosing Claude Opus 5.6 in the model picker, Claude fixing a failing test, answering a message sent while it works and checking the page in the in-app browser, then GPT-6 Sol answering in the same chat](docs/demo.gif)
 
-- **Pick Claude Fable, Opus, Sonnet or Haiku** in any chat.
+- **Pick Claude Fable, Opus, Sonnet or Haiku** in any chat, and switch between Claude and GPT in the same chat.
 - **Claude uses the app's own tools:** the in-app browser, computer control, terminal, file edits and plugins.
-- **Switch between Claude and GPT** in the same chat.
-- **Runs on your own Claude Code login.** GPT keeps its own login and features; its requests pass through the bridge on your computer.
+- **One command** to install, update or remove, on [macOS](#install-on-a-mac) and [Windows](#install-on-windows).
 
 The full recording, 58 seconds: [docs/demo.mp4](docs/demo.mp4)
 
 > Unofficial. Not affiliated with Anthropic or OpenAI. Usage counts against your Claude plan, like any Claude Code session ([Anthropic's notes](https://code.claude.com/docs/en/legal-and-compliance)).
+
+## Before you install
+
+**Can this get my Claude account banned?** The bridge runs the official, unmodified Claude Code (`claude -p`) with your own login. It never reads, copies or forwards your Claude credentials. Anthropic says you can still use `claude -p` and third-party apps with your plan's usage limits ([update of October 7, 2026](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)). For heavy use, switch to an Anthropic API key (see "Claude login or API key" under [Configuration](#configuration)).
+
+**Does it change anything for GPT?** GPT keeps its own login, features and compaction. Its requests pass through the bridge on your computer and go on to OpenAI as the app sent them. If the bridge stops, GPT stops too until it is back, usually within a minute. Uninstalling takes the one changed setting, `openai_base_url`, back out.
+
+**Does it modify the ChatGPT app?** No. It adds that one setting to the app's `config.toml`, after a backup.
 
 ## Install on a Mac
 
@@ -109,7 +116,7 @@ Uninstalling needs neither Node.js nor a working bridge. Add `-SettingOnly` to o
 <summary>What the Windows installer does</summary>
 
 1. Checks for the ChatGPT app, Claude Code and Node.js 24 or later. If Node.js is missing, it offers to put a private copy in its own folder, checked against the checksum on nodejs.org.
-2. Copies the bridge to `%USERPROFILE%\.claude-for-chatgpt-desktop`, one folder per version.
+2. Copies the bridge to `%USERPROFILE%\.claude-for-chatgpt-desktop`, one folder per version, with its own copy of `node.exe`. Updating or removing Node.js later does not stop it.
 3. Adds a Scheduled Task for your account that starts the bridge when you sign in, with no window, and starts it again if it stops. The bridge listens only on 127.0.0.1.
 4. Backs up your ChatGPT settings and adds one setting, `openai_base_url`.
 5. Offers to restart ChatGPT.
@@ -124,6 +131,7 @@ To read it before running it, clone the repository and run `powershell -Executio
 - **Picker only.** The separate Claude-only window (`--window`) and the Python commands under Configuration are for the Mac.
 - **No WSL.** If ChatGPT is set to run its agent inside WSL, the installer stops and says so.
 - **GPT needs the bridge** while the setting is on, as on a Mac. If the bridge stops, Windows starts it again within about a minute. The uninstall command always gets GPT back.
+- **If GPT and Claude both stop answering,** quit ChatGPT from its icon next to the clock and open it again. Windows or another program can take the bridge's port, usually after a restart of the PC. The bridge then moves to a free one, which the app reads when it starts.
 - **API key instead of your Claude login:** set `$env:CLAUDE_BRIDGE_INSTALL_AUTH = 'api-key'` and `$env:ANTHROPIC_API_KEY`, then run the install command. `'claude-login'` switches back.
 - **Your own models file:** set `$env:CLAUDE_BRIDGE_MODELS` to its path, then run the install command.
 - **Tested with** Windows 11 Pro (build 26300), ChatGPT 26.1218.5643 (Codex runtime 0.180.0-alpha.5), Claude Code 2.1.356 and Node.js 26.15. [VERIFICATION.md](VERIFICATION.md) lists what was and was not tested.
@@ -217,20 +225,6 @@ How each project works was checked October 14, 2026. Stars are GitHub stars on D
 
 
 ## FAQ
-
-<details>
-<summary>Can this get my Claude account banned?</summary>
-
-The bridge runs the official, unmodified Claude Code CLI (`claude -p`) with your own login. It never reads, copies or forwards your Claude credentials, and it doesn't offer a Claude login of its own. Anthropic says you can still use `claude -p` and third-party apps with your plan's usage limits ([update of October 7, 2026](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)). For heavy use, switch to an Anthropic API key (see "Claude login or API key" under [Configuration](#configuration)).
-
-</details>
-
-<details>
-<summary>Does it change anything for GPT?</summary>
-
-In picker mode, GPT requests pass through the bridge on your computer and go on to OpenAI as the app sent them, with the app's own login, WebSocket connection and compaction. Picker mode changes one setting, `openai_base_url`, and `--uninstall` takes it back out. In a chat where Claude also answered, the bridge drops Claude's item ids before relaying, because OpenAI rejects ids it didn't create.
-
-</details>
 
 <details>
 <summary>Why not just use Claude Code or the Claude app?</summary>
