@@ -16,6 +16,8 @@ runtime=runtime_dir()
 if not (runtime/'launch.json').exists():
     raise SystemExit('Run python3 scripts/setup.py first.')
 config=load_launch(runtime)
+if config.get('window') is False:
+    raise SystemExit('This bridge serves only the model picker of your normal ChatGPT window. For a separate Claude window, run python3 scripts/setup.py --no-picker-only first.')
 token=(runtime/'token').read_text().strip()
 port=config.get('port',DEFAULT_PORT)
 resolve_node(config.get('node'))

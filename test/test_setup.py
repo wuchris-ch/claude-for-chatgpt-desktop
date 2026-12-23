@@ -1,6 +1,7 @@
 """The isolated profile's settings, optional instruction sharing and service environment."""
 import contextlib
 import io
+import json
 import os
 import pathlib
 import sys
@@ -10,8 +11,10 @@ try:
 except ImportError:
     tomllib = None
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'scripts'))
+import setup
 from setup import build_config, drop_tables, share_instructions
 from bridge_config import DEFAULT_LABEL, DEFAULT_PORT, service_env, load_models, source_home
 
@@ -35,6 +38,27 @@ X-Claude-Bridge-Key = "old-key"
 command = "fixture"
 args = ["a", "[b]"]
 '''
+
+
+class PickerOnlyTests(unittest.TestCase):
+    def test_no_profile_is_made_and_the_choice_stays_until_it_is_changed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runtime, home = pathlib.Path(folder)/'runtime', pathlib.Path(folder)/'home'
+            home.mkdir()
+            env = {'CLAUDE_BRIDGE_RUNTIME': str(runtime), 'CODEX_HOME': str(home)}
+            launch = lambda: json.loads((runtime/'launch.json').read_text())
+            with unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()):
+                setup.main(['--picker-only', '--port', '19555', '--label', 'fixture.label'])
+                self.assertEqual(sorted(p.name for p in runtime.iterdir()), ['launch.json', 'logs', 'sessions', 'token'])
+                self.assertEqual((runtime/'token').stat().st_mode & 0o777, 0o600)
+                token = (runtime/'token').read_text()
+                setup.main([])
+                self.assertEqual((launch()['window'], launch()['port'], launch()['label']), (False, 19555, 'fixture.label'))
+                self.assertFalse((runtime/'codex').exists())
+                self.assertEqual((runtime/'token').read_text(), token)
+                with unittest.mock.patch.object(setup, 'prepare_window') as prepare:
+                    setup.main(['--no-picker-only'])
+                self.assertTrue(prepare.called and launch()['window'])
 
 
 class SetupConfigTests(unittest.TestCase):

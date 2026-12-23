@@ -226,7 +226,7 @@ def claude_slugs(runtime=None):
     slugs = {'claude-fable', 'claude-opus', 'claude-opus-5-5', 'claude-sonnet', 'claude-haiku'}
     try:
         config = load_launch(runtime) if runtime else {}
-        slugs |= {m['slug'] for m in load_models(config.get('models_file'))['models']}
+        slugs |= {s for m in load_models(config.get('models_file'))['models'] for s in [m['slug'], *m.get('previous_slugs', [])]}
     except Exception:
         pass
     return slugs

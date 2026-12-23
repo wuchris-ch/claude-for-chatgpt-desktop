@@ -4,6 +4,23 @@ This file records how the bridge was tested and what was measured. The fixture t
 
 Development versions 0.2.0 to 0.2.22 served Claude Opus 5.5 only, in a separate window, so the measurements in the later sections were made on Opus. Version 0.3.0 added Sonnet and Haiku, model selection, API key mode, opt-in web search and picker mode. Version 0.3.1 added Fable and names that carry the model version. Version 0.3.3 moved Haiku to 5.5 and added the one-line installer. Version 0.3.5 brought seven fixes from the separate-window bridge, 0.3.6 fixes found in a review of picker mode, 0.3.7 fixes from an adversarial review of the whole project, 0.3.8 fixes from reviews that drove the app's own runtime, plus resuming instead of rebuilding, and 0.3.9 web search in the picker. Version 0.3.13 moves the separate window's new chats to the app's own provider, 0.3.14 updates dependencies, 0.3.15 brings fixes from a verification pass of the whole project, 0.3.16 reads chats with hundreds of megabytes of screenshots, 0.3.17 trims the screenshots a compaction keeps, 0.3.18 counts images at the size Claude Code sends, 0.3.19 moves the separate window's earlier chats to its provider, 0.3.20 has Claude answer a mid-turn question when it arrives, 0.3.21 shows the progress Claude writes in its thinking, 0.3.22 marks the messages a compaction kept between turns as earlier turns, 0.3.23 compacts idle chats before the prompt cache expires, 0.3.24 tells Claude that the app folds its progress notes when a turn ends, 0.3.25 starts Claude Fable 5.2, 0.3.26 starts a turn again when a message arrives before Claude's first word, 0.3.27 runs chat titles on Haiku, 0.3.28 ends a flagged message with a plain note instead of a retry on an older model, 0.3.29 copies the most capable GPT entry for the Claude models and sends every message to Claude Code as written, 0.3.35 brings the separate-window bridge's fixes since November 24 and what a full pass on real GPT and Claude found, 0.3.36 adds Windows, and 0.3.37 shows a failed Claude turn in the picker at once. The newest checks come first.
 
+## Release 0.3.38, checked December 22, 2026
+
+Everything here except the history path is off until a models file or `settings.json` turns it on. The author's own bridge had each piece first, and this release moves them here so that one code base serves both. `test/extras.test.mjs` covers them with stand-ins for Claude Code and for a runner.
+
+- **Other agents (`runner`).** A models file can name a program that runs a model in place of Claude Code. The author runs Gemini 4 Neon this way, through the Antigravity CLI. An agent's own stream can cut a tool call's long strings short, so the bridge sends the program each complete call it receives.
+- **Replaced models (`previous_slugs`).** A chat saved on a model that left the catalog runs the one that replaced it.
+- **An API key at a plan limit (`limitApiKeyCommand`).** The turn that meets the limit continues on the key in the same reply. The plan and the key have separate prompt caches, so an idle summary is written and read only on the credential whose cache holds the chat.
+- **A token of its own (`authTokenCommand`).** From `claude setup-token`, so a sign-in elsewhere does not affect the bridge.
+- **The path of the full history in each summary.** The app keeps a chat's whole history in its own files across context windows. Each summary now ends with their path and a search command, and Claude looks up what the summary left out.
+- **Picker only (`setup.py --picker-only`).** Leaves out the separate window's profile.
+
+Checked on macOS with ChatGPT 26.1215.61830, Claude Code 2.1.354, GPT and Gemini, on the real logins:
+
+- All 26 steps of `e2e/picker-live.mjs` pass.
+- An install of 0.3.37 updated to 0.3.38 with the picker on, and uninstalling put `config.toml` back byte for byte.
+- On a copy of the author's chats, saved Opus, Mythos and Gemini chats resumed on this version. A chat moved from a replaced model to its replacement, to GPT and back. After a compaction, Claude found the chat's history file from the path in the summary and searched it.
+
 ## Release 0.3.37, checked December 22, 2026
 
 **A failed Claude turn in the picker ran 12 times.** The app's own provider retries a failure it reads as transient. The separate window already marked the bridge's failures as final, and picker mode did not. With the app's runtime (ChatGPT 26.1218) and a stand-in for Claude Code that fails, one message started Claude Code 12 times and the error appeared after 20 seconds. It now starts once, and the error appears in 2 seconds. Claude Code still retries an overloaded API itself before it reports a failure. `test/gateway.test.mjs` covers HTTP and WebSocket.

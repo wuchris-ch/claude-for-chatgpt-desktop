@@ -21,6 +21,8 @@ const countFile=path.join(path.dirname(arg('--system-prompt-file')),'fake-starts
 fs.appendFileSync(countFile,'start\n');
 const besidePrompt=name=>path.join(path.dirname(arg('--system-prompt-file')),name);
 // Whether each start may write the prompt cache.
+// The credential each start received, and what the bridge gives a runner.
+fs.appendFileSync(besidePrompt('fake-auth'),JSON.stringify({model,key:process.env.ANTHROPIC_API_KEY??null,oauth:process.env.CLAUDE_CODE_OAUTH_TOKEN??null,runner:process.env.BRIDGE_RUNNER_STATE??null,tools:process.env.BRIDGE_RUNNER_TOOLS??null})+'\n');
 fs.appendFileSync(besidePrompt('fake-caching'),(process.env.DISABLE_PROMPT_CACHING?'off':'on')+'\n');
 // Like a Claude Code transcript: every prompt and assistant message by uuid, in order.
 const entriesFile=path.join(path.dirname(arg('--system-prompt-file')),'fake-entries');
@@ -92,6 +94,7 @@ input.on('line',async line=>{
  // Mirrors Claude Code 2.1.321: unless a message is marked client_composed, an
  // @/path in its last text block is read and given to the model.
  const msg=JSON.parse(line);
+ if(msg.type==='host_call'){fs.appendFileSync(besidePrompt('fake-host-calls'),line+'\n');return;}
  // The bridge's stop on Windows. Like Claude Code, it acts as an interrupt does.
  if(msg.type==='control_request'){interrupted=true;send({type:'control_response',response:{subtype:'success',request_id:msg.request_id}});process.emit('SIGINT');return;}
  const composed=msg.client_composed===true;
@@ -126,6 +129,7 @@ input.on('line',async line=>{
  const confirm=()=>{if(msg.uuid&&!request.includes('never-queued'))send({type:'command_lifecycle',command_uuid:msg.uuid,state:'queued'});};
  if(busy){const add=()=>{queued.push(msg.message.content);if(mentioned)queued.push(mentioned);queuedIds.push(msg.uuid);confirm();};if(request.includes('slow-queue'))setTimeout(add,300);else add();return;}
  confirm();
+ if(limited(request)){planLimit(request);return;}
  if(process.argv.includes('--json-schema')) {
   // Mirrors Claude Code 2.1.280: commentary, a synthetic StructuredOutput tool call, then result.structured_output.
   const schema=JSON.parse(arg('--json-schema'));if(schema.$schema){text('REJECTED $schema');return;}const value={title:'Fixture title',required:schema.required??null};

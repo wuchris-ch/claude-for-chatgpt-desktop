@@ -1,10 +1,12 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import {execSync} from 'node:child_process';
 import {timingSafeEqual, createHmac} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {zstdDecompressSync, gunzipSync, inflateSync} from 'node:zlib';
-import {Session, idleEligible, planBlockedUntil} from './session.mjs';
+import {Session, idleEligible, planBlockedUntil, ranOnKey} from './session.mjs';
 import {createSearchHandler, pickerSearch} from './search.mjs';
 import {createImageHandler, IMAGE_ROUTES} from './images.mjs';
 import {createGateway, gatewayPath, BRIDGE_CHECKPOINT, GATEWAY_UPSTREAM} from './gateway.mjs';
@@ -71,7 +73,7 @@ export async function evictIdleSessions(bridge,now=Date.now()) {
 export const IDLE_COMPACTION={minTokens:200000,afterMs:3240000,lateMs:3360000,maxJobs:2};
 // seenAt: when the turn ended. A stopped turn can end after its last request
 // to the API, once the desktop has sent it more.
-const candidateOf=record=>({thread:record.thread,cacheAt:record.cacheAt,seenAt:record.inflight&&record.stop?.at||record.cacheAt,model:record.model});
+const candidateOf=record=>({thread:record.thread,cacheAt:record.cacheAt,seenAt:record.inflight&&record.stop?.at||record.cacheAt,model:record.model,auth:record.auth});
 export function idleScheduler(bridge,options={}) {
   const idle={...IDLE_COMPACTION,...options,candidates:new Map(),threadSeen:new Map(),jobs:new Set()};
   idle.note=session=>{
@@ -102,7 +104,7 @@ export async function idleCompactions(bridge,now=Date.now()) {
     if(now<candidate.cacheAt+idle.afterMs)continue;
     // A plan limit that resets while the cache is still warm: the compaction
     // waits for the reset. One that resets later is skipped below.
-    const model=bridge.auth?.mode!=='api_key'&&bridge.models.get(candidate.model);
+    const model=!ranOnKey(bridge,candidate.auth)&&bridge.models.get(candidate.model);
     const blocked=model?planBlockedUntil(bridge,model):0;
     if(blocked>now&&blocked<=candidate.cacheAt+idle.lateMs)continue;
     if(idle.jobs.size>=idle.maxJobs)break;
@@ -134,6 +136,42 @@ export function idleSettings(file) {
   return settings.idleCompaction===false?{minTokens:0}:Number.isFinite(settings.idleCompactMinTokens)?{minTokens:Math.max(100000,settings.idleCompactMinTokens)}:{};
 }
 
+// Two optional settings name a command that prints a credential, such as one
+// that reads it from the macOS Keychain. The bridge runs the command each time
+// it starts Claude Code, so a renewed credential applies at once, and keeps
+// the output in memory only. "authTokenCommand" prints a `claude setup-token`
+// token for Claude Code to use in place of its saved login.
+// "limitApiKeyCommand" prints an Anthropic API key that runs a model while a
+// plan limit holds. A command that fails counts as no credential.
+export function commandAuth(settings,log=()=>{}) {
+  const read=name=>{
+    const command=settings[name];
+    if(typeof command!=='string'||!command.trim())return undefined;
+    return ()=>{
+      try{return execSync(command,{encoding:'utf8',stdio:['ignore','pipe','ignore'],timeout:5000,windowsHide:true}).trim()||null;}
+      catch(error){log('credential_command_failed',{setting:name,code:error.status??error.code??null});return null;}
+    };
+  };
+  return {token:read('authTokenCommand'),limitKey:read('limitApiKeyCommand')};
+}
+
+// The desktop names each thread's rollout file, its history across context
+// windows, after the thread id. A thread can continue in a second file named
+// <thread>_<id>.
+export function findRollouts(codexHome,thread) {
+  if(!codexHome||!thread)return [];
+  const found=[];
+  const walk=dir=>{
+    for(const entry of fs.readdirSync(dir,{withFileTypes:true})) {
+      const file=path.join(dir,entry.name);
+      if(entry.isDirectory())walk(file);
+      else if(entry.name.startsWith('rollout-')&&(entry.name.endsWith(`-${thread}.jsonl`)||entry.name.includes(`-${thread}_`)&&entry.name.endsWith('.jsonl')))found.push(file);
+    }
+  };
+  try{walk(path.join(codexHome,'sessions'));}catch{return [];}
+  return found.sort((a,b)=>path.basename(a).localeCompare(path.basename(b)));
+}
+
 export function pruneResponseCache(directory,now=Date.now()) {
   const entries=fs.readdirSync(directory).map(name=>{const file=path.join(directory,name);return {file,name,stat:fs.statSync(file)};}).filter(x=>x.stat.isFile()).sort((a,b)=>b.stat.mtimeMs-a.stat.mtimeMs);
   let bytes=0;
@@ -149,11 +187,13 @@ export function pruneToolSets(directory,now=Date.now()) {
 }
 
 // auth.mode claude_login runs the user's own `claude` login untouched; api_key
-// passes auth.apiKey() to Claude Code as ANTHROPIC_API_KEY. The bridge never
-// reads Claude Code's credentials.
+// passes auth.apiKey() to Claude Code as ANTHROPIC_API_KEY. auth.token and
+// auth.limitKey are the optional commands of commandAuth. The bridge never
+// reads Claude Code's own saved credentials.
 // gatewayKey turns on picker mode, where the app's own OpenAI provider is
 // pointed at /g/<gatewayKey>/backend-api/codex (see gateway.mjs).
-export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,models=loadModels(),auth={mode:'claude_login'},webSearch=false,gatewayKey=null,gatewayUpstream=GATEWAY_UPSTREAM,log=()=>{},searchUpstream,searchTimeoutMs,imagesUpstream,imagesTimeoutMs,sleepGraceMs=300000,toolWaitMs=7200000,exitGraceMs=15000,initWaitMs=10000,titleStallMs=12000,idleCompaction={}}) {
+// codexHome is the separate window's profile and pickerHome the normal one.
+export async function startBridge({stateDir,codexHome=null,pickerHome=null,token,port=DEFAULT_PORT,claude=null,models=loadModels(),auth={mode:'claude_login'},webSearch=false,gatewayKey=null,gatewayUpstream=GATEWAY_UPSTREAM,log=()=>{},searchUpstream,searchTimeoutMs,imagesUpstream,imagesTimeoutMs,sleepGraceMs=300000,toolWaitMs=7200000,exitGraceMs=15000,initWaitMs=10000,titleStallMs=12000,idleCompaction={}}) {
   if(!AUTH_MODES.includes(auth?.mode))throw new Error(`Unknown auth mode ${auth?.mode}. Use one of: ${AUTH_MODES.join(', ')}.`);
   if(auth.mode==='api_key'&&typeof auth.apiKey!=='function')throw new Error('API key mode needs an apiKey function.');
   // Claude Code runs in claudeCwd and is handed files under stateDir, so a
@@ -168,7 +208,8 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
   // resolvedModels maps a catalog slug to the model Claude Code last started
   // for it, which later processes pin their internal model choices to.
   // planBlocks: when the plan accepts requests again (see notePlanBlock).
-  const bridge={stateDir,token,claudeCwd,log,auth,models,webSearch:!!webSearch,searchUpstream,searchTimeoutMs,resolvedModels:new Map(),planBlocks:new Map(),sleepGraceMs,toolWaitMs,exitGraceMs,initWaitMs,titleStallMs,sessions:new Map(),url:`http://127.0.0.1:${port}`};
+  // planLimits: until when a model at its limit runs on auth.limitKey.
+  const bridge={stateDir,token,claudeCwd,log,auth,models,webSearch:!!webSearch,searchUpstream,searchTimeoutMs,resolvedModels:new Map(),planBlocks:new Map(),planLimits:new Map(),sleepGraceMs,toolWaitMs,exitGraceMs,initWaitMs,titleStallMs,sessions:new Map(),url:`http://127.0.0.1:${port}`};
   // startedModels keeps the same record across restarts, for the names the
   // picker shows only.
   const startedFile=path.join(stateDir,'started-models.json');
@@ -216,6 +257,12 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
     } catch(error){throw tooLarge(error);}
     if(encoding&&encoding!=='identity')throw new Error(`Unsupported content encoding ${encoding}`);
     return bytes;
+  };
+  // The chat's history files, for the note a checkpoint ends with. A chat can
+  // have a copy in each profile, and only the one the request came from grows.
+  const transcripts=(thread,picker)=>{
+    for(const home of picker?[pickerHome,codexHome]:[codexHome,pickerHome]){const files=findRollouts(home,thread);if(files.length)return files;}
+    return [];
   };
   // One Claude request: from the separate window (/v1/responses), or from the
   // app's own OpenAI provider in picker mode, over HTTP or WebSocket.
@@ -276,7 +323,7 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
         ?checkpointText(x.encrypted_content,token)
         :'<context_checkpoint>Earlier conversation was compacted by another model. Its summary is encrypted for that model and is not available here; the messages kept after it follow. Ask the user if something important is missing.</context_checkpoint>'}]})};
     if(prediction)body.input=predictionInput(body.input);
-    if(kind==='compaction') {body.__bridge_compaction=true;body.tools=[];body.__bridge_turn_key=[thread,metadata.context_window_id??'default','turn',checkpointKey].join(':');}
+    if(kind==='compaction') {body.__bridge_compaction=true;body.tools=[];body.__bridge_transcript=transcripts(thread,!!req.gateway);body.__bridge_turn_key=[thread,metadata.context_window_id??'default','turn',checkpointKey].join(':');}
     body.__bridge_picker=!!req.gateway;body.__bridge_model=model;body.__bridge_thread=thread;body.__bridge_kind=kind;
     // The app marks requests from a subagent's thread, which is rarely resumed once its work is done.
     body.__bridge_subagent=!!(req.headers['x-openai-subagent']||req.headers['x-codex-parent-thread-id']);
@@ -427,15 +474,21 @@ if(started()) {
   // Picker mode is on once scripts/picker.py has created the gateway key.
   const keyFile=path.join(runtime,'gateway-key');
   const gatewayKey=fs.existsSync(keyFile)?fs.readFileSync(keyFile,'utf8').trim():null;
+  // Its state file names the profile it changed.
+  let pickerHome=path.join(os.homedir(),'.codex');
+  try{pickerHome=JSON.parse(fs.readFileSync(path.join(runtime,'picker.json'),'utf8')).codex_home??pickerHome;}catch{}
   const log=(event,data)=>process.stdout.write(JSON.stringify({time:new Date().toISOString(),event,...data})+'\n');
-  const bridge=await startBridge({stateDir:path.join(runtime,'sessions'),token,port:Number(process.env.CLAUDE_BRIDGE_PORT??DEFAULT_PORT),claude:findClaude(),auth,
+  const settings=readSettings(path.join(runtime,'settings.json'));
+  Object.assign(auth,commandAuth(settings,log));
+  const bridge=await startBridge({stateDir:path.join(runtime,'sessions'),codexHome:path.join(runtime,'codex'),pickerHome,token,port:Number(process.env.CLAUDE_BRIDGE_PORT??DEFAULT_PORT),claude:findClaude(),auth,
     webSearch:process.env.CLAUDE_BRIDGE_WEB_SEARCH==='1',gatewayKey,gatewayUpstream:process.env.CLAUDE_BRIDGE_GATEWAY_UPSTREAM||GATEWAY_UPSTREAM,idleCompaction:idleSettings(path.join(runtime,'settings.json')),log});
   fs.writeFileSync(path.join(runtime,'bridge.pid'),String(process.pid),{mode:0o600});
   // After an app update closes the separate window, the launcher opens it
   // again (see window.mjs). Picker mode has no such window to watch.
-  let app=null;
-  try{app=JSON.parse(fs.readFileSync(path.join(runtime,'launch.json'),'utf8')).app;}catch{}
-  if(host.separateWindow&&app&&readSettings(path.join(runtime,'settings.json')).reopenWindow!==false){
+  let launch={};
+  try{launch=JSON.parse(fs.readFileSync(path.join(runtime,'launch.json'),'utf8'));}catch{}
+  const {app}=launch;
+  if(host.separateWindow&&app&&launch.window!==false&&settings.reopenWindow!==false){
     const userData=path.join(runtime,'user-data');
     const watcher=windowWatcher({app,userData,launch:()=>runLauncher(fileURLToPath(new URL('../scripts/launch.py',import.meta.url))),log});
     const tick=()=>{if(fs.existsSync(userData))watcher.tick();};
