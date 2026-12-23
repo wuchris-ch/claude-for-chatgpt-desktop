@@ -35,7 +35,10 @@ function Install-ClaudeForChatGPT {
     return
   }
 
-  $package = Get-AppxPackage -Name 'OpenAI.Codex' | Select-Object -First 1
+  # PowerShell 7 cannot read the list of Store apps on every PC.
+  $package = if ($PSVersionTable.PSEdition -eq 'Core') {
+    & "$system32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "Get-AppxPackage -Name 'OpenAI.Codex' | Select-Object -First 1 InstallLocation, PackageFamilyName | ConvertTo-Json" | Out-String | ConvertFrom-Json
+  } else { Get-AppxPackage -Name 'OpenAI.Codex' | Select-Object -First 1 }
   if (-not $package) { throw 'The ChatGPT desktop app is not installed. Install it from https://chatgpt.com/download, open it once and sign in, then run this again.' }
   $codex = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
   if (-not (Test-Path -LiteralPath (Join-Path $codex 'models_cache.json'))) { throw 'Open the ChatGPT app once and sign in, then run this again.' }

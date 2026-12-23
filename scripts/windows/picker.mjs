@@ -26,11 +26,14 @@ export function pickerOn({codex,runtime,port,key}) {
   if(!isSet(updated.toString()))throw new Error('Picker mode could not add its setting to config.toml safely. Nothing was changed.');
   const backup=path.join(runtime,'backups',new Date().toISOString().replace(/[-:]/g,'').replace('T','-').slice(0,15)+'-'+process.pid);
   fs.mkdirSync(backup,{recursive:true});
-  fs.writeFileSync(path.join(backup,'config.toml'),original);
+  // After a move to another port, the default model to go back to is still the
+  // one from before the first install.
+  const older=state&&isSet(before)?readOr(path.join(state.backup??'','config.toml'))?.toString():null;
+  fs.writeFileSync(path.join(backup,'config.toml'),older==null?original:resetClaudeDefault(original.toString(),older,claudeSlugs(runtime)).text);
   if(fs.existsSync(cache))fs.copyFileSync(cache,path.join(backup,'models_cache.json'));
   // The state goes first: uninstall can undo a setting it knows about, and an
   // unused state does no harm.
-  writeAtomic(stateFile(runtime),JSON.stringify({codex_home:codex,backup,config_existed:!!found,config_sha_after:sha(updated),port,installed_at:new Date().toISOString()},null,2));
+  writeAtomic(stateFile(runtime),JSON.stringify({codex_home:codex,backup,config_existed:state&&isSet(before)?state.config_existed:!!found,config_sha_after:sha(updated),port,installed_at:new Date().toISOString()},null,2));
   // The app saves settings while it runs.
   if(!(read()??Buffer.alloc(0)).equals(found??Buffer.alloc(0)))throw new Error('ChatGPT changed config.toml at the same moment. Nothing was changed. Run this again.');
   fs.mkdirSync(codex,{recursive:true});writeAtomic(config,updated);

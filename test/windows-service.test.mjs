@@ -7,7 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {pickerOn} from '../scripts/windows/picker.mjs';
 
 const test=process.platform==='win32'?nodeTest:nodeTest.skip;
 const ROOT=fileURLToPath(new URL('..',import.meta.url)),FIXTURE=fileURLToPath(new URL('./fake-claude.mjs',import.meta.url));
@@ -50,4 +51,18 @@ test('without Claude Code the bridge still runs for GPT, and a Claude chat says 
   const s=await service(t,{claude:'C:\\gone\\claude.exe',env:{PATH:'',Path:'',USERPROFILE:os.tmpdir(),APPDATA:os.tmpdir(),LOCALAPPDATA:os.tmpdir()}});s.start();await until(s.healthy);
   const answer=await(await s.call('/v1/responses',{method:'POST',headers:{'thread-id':'missing-claude'},body:JSON.stringify({model:'claude-opus',stream:true,input:[{type:'message',role:'user',content:[{type:'input_text',text:'hi'}]}]})})).text();
   assert.match(answer,/Claude Code was not found/);assert.doesNotMatch(answer,/ENOENT/);assert.ok(await s.healthy());
+});
+test('a port that stays taken moves the bridge and the setting of the app to a free one',{timeout:60000},async t=>{
+  const s=await service(t);const codex=path.join(s.runtime,'codex');fs.mkdirSync(codex);const config=path.join(codex,'config.toml');fs.writeFileSync(config,'a = 1\n');
+  pickerOn({codex,runtime:s.runtime,port:s.port,key:'service-gateway-key'});
+  const other=net.createServer(socket=>socket.destroy());other.listen(s.port,'127.0.0.1');await once(other,'listening');t.after(()=>other.close());
+  const starter=path.join(s.runtime,'fast.mjs');fs.writeFileSync(starter,`import {runService} from ${JSON.stringify(String(pathToFileURL(path.join(ROOT,'scripts/windows/service.mjs'))))};await runService(${JSON.stringify(s.runtime)},{firstWait:20});process.exit(0);`);
+  const child=spawn(process.execPath,[starter],{stdio:'ignore',windowsHide:true});const headers={Authorization:'Bearer service-token'};
+  const port=()=>JSON.parse(fs.readFileSync(path.join(s.runtime,'launch.json'),'utf8')).port;
+  try {
+    await until(async()=>{if(port()===s.port)return false;try{return (await fetch(`http://127.0.0.1:${port()}/health`,{headers})).ok;}catch{return false;}},30000);
+    assert.match(fs.readFileSync(config,'utf8'),new RegExp(`127\\.0\\.0\\.1:${port()}/g/service-gateway-key/`));
+  } finally {
+    const gone=once(child,'exit');try{await fetch(`http://127.0.0.1:${port()}/shutdown`,{method:'POST',headers});}catch{}setTimeout(()=>child.kill(),5000).unref();await gone;
+  }
 });

@@ -10,8 +10,12 @@ import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {findClaude} from '../../src/platform/find-claude.mjs';
 import {powershell} from './files.mjs';
+import {movePort, portTaken} from './port.mjs';
 
 const LOG_LIMIT=20*1024*1024;
+// Failed starts before the bridge moves to another port. A reserved port stays
+// reserved, while a program may let go of one.
+const MOVE_AFTER={EACCES:2,EADDRINUSE:5};
 const FIRST_WAIT_MS=1000,LONGEST_WAIT_MS=60000,STEADY_MS=60000;
 const pipe=(runtime,name)=>'\\\\.\\pipe\\claude-for-chatgpt-desktop-'+name+'-'+createHash('sha256').update(path.resolve(runtime).toLowerCase()).digest('hex').slice(0,16);
 
@@ -66,7 +70,7 @@ export async function runService(runtime,{firstWait=FIRST_WAIT_MS}={}) {
   // the channel to it closes.
   const stop=()=>{stopping=true;wake();if(child?.connected)child.disconnect();};
   for(const signal of ['SIGINT','SIGBREAK','SIGHUP'])process.on(signal,stop);
-  let wait=firstWait;
+  let wait=firstWait,blocked=0;
   while(!stopping) {
     const started=Date.now();
     let end;
@@ -89,6 +93,12 @@ export async function runService(runtime,{firstWait=FIRST_WAIT_MS}={}) {
     // The bridge exits with 0 only when it was asked to stop.
     if(stopping||end.code===0)break;
     if(ran>=STEADY_MS)wait=firstWait;
+    const taken=portTaken(end.error);blocked=taken?blocked+1:0;
+    if(taken&&blocked>=MOVE_AFTER[taken]) {
+      // An installer at work picks the port itself.
+      const free=await takeLock(runtime,'install');
+      if(free)try{const port=await movePort(runtime);if(port){note('port_moved',{port,reason:taken});blocked=0;wait=firstWait;}}catch(error){note('port_move_failed',{error:error.message});}finally{await free();}
+    }
     await new Promise(resolve=>{const timer=setTimeout(resolve,wait);wake=()=>{clearTimeout(timer);resolve();};});
     wait=Math.min(wait*2,LONGEST_WAIT_MS);
   }

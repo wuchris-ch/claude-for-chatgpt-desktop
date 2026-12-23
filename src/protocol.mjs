@@ -480,7 +480,7 @@ const HOST_POLICY_NOTE='The host refuses any shell command containing rm -f or r
 // On Windows with ChatGPT 26.1218.5643 the host stopped Remove-Item -Recurse
 // -Force, and rm with -Force, for approval, and refused both when nobody could
 // approve. The same commands without -Force ran.
-const HOST_POLICY_NOTE_WINDOWS='The host stops Remove-Item or rm with -Recurse and -Force for approval, and refuses the whole command line when it cannot ask, including anything chained with it. Use Remove-Item -LiteralPath path -Recurse without -Force. The shell is PowerShell: in version 5.1, && and || do not exist, and > and Set-Content do not write plain UTF-8, so change text files with apply_patch.';
+const HOST_POLICY_NOTE_WINDOWS='The host stops Remove-Item or rm with -Recurse and -Force for approval, and refuses the whole command line when it cannot ask, including anything chained with it. Use Remove-Item -LiteralPath path -Recurse without -Force. The shell is PowerShell: in version 5.1, && and || do not exist, > and Set-Content do not write plain UTF-8, and Get-Content and Select-String garble accents, symbols and other scripts in UTF-8 files unless you add -Encoding UTF8. Read text files with it, and change them with apply_patch.';
 // Benchmarks showed Opus reading PDFs as text only (missing an image stamp),
 // then rendering pages next to the PDF inside the user's project, and losing
 // time to background jobs the host kills when the command returns. Rendering
@@ -964,11 +964,14 @@ export function timeNote(now, lastReply, timeZone) {
 export function visualizeLine(line) {
   const m=/^(\s*)visualize(\{.*\})\s*$/.exec(line);
   if(!m)return line;
-  let ref;try{ref=JSON.parse(m[2]);}catch{return line;}
-  const file=ref?.path;
-  if(typeof file!=='string'||!path.isAbsolute(file)||!file.endsWith('.html'))return line;
-  try{if(!fs.statSync(file).isFile())return line;}catch{return line;}
-  return `${m[1]}\ue200visualize\ue202${m[2]}\ue201`;
+  // A Windows path written with single backslashes is not the JSON it looks
+  // like: C:\new holds a line break.
+  for(const json of [m[2],m[2].replace(/\\+/g,run=>run.length===1?'\\\\':run)]) {
+    let file;try{file=JSON.parse(json)?.path;}catch{continue;}
+    if(typeof file!=='string'||!path.isAbsolute(file)||!file.endsWith('.html'))continue;
+    try{if(fs.statSync(file).isFile())return `${m[1]}\ue200visualize\ue202${json}\ue201`;}catch{}
+  }
+  return line;
 }
 // Markdown code fences: a block closes only on a line of its own character,
 // at least as long as the one that opened it.

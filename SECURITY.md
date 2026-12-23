@@ -26,7 +26,7 @@ Known limit: the app finds the bridge by its port alone. On a computer shared wi
 
 ## Keys on Windows
 
-Everything is in `%USERPROFILE%\.claude-for-chatgpt-desktop`. The installer limits that folder to your account, the system and administrators, with inherited rights removed, and stops if Windows did not apply that to a key file.
+Everything is in `%USERPROFILE%\.claude-for-chatgpt-desktop`. The installer limits that folder to your account, with inherited rights removed, and stops if Windows did not apply that to a key file.
 
 - `token` opens the bridge's own routes, including the one that stops it. `gateway-key` is the key in the `openai_base_url` line. `anthropic-api-key` exists only in API key mode and holds the key as plain text.
 - `config.toml` keeps the rights of the ChatGPT profile (`%USERPROFILE%\.codex`). The app lets its own sandbox group, `CodexSandboxUsers`, read that folder, so a command in the app's sandbox can read the gateway key there. With that key it can send model requests through the bridge, but it cannot stop the bridge or read its files.

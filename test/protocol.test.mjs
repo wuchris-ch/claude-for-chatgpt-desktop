@@ -259,6 +259,7 @@ test('a bare visualization reference to an existing HTML file gets the desktop m
  assert.equal(visualizeLine(`visualize{"path":${JSON.stringify(file)},"mode":"wide"}`),`\ue200visualize\ue202{"path":${JSON.stringify(file)},"mode":"wide"}\ue201`);
  for(const line of [`visualize{"path":${JSON.stringify(path.join(dir,'missing.html'))}}`,'visualize{"path":"relative.html"}',`visualize{"path":${JSON.stringify(file)}`,`see ${ref}`,wrapped])
   assert.equal(visualizeLine(line),line);
+ if(process.platform==='win32'){const plain=`visualize{"path":"${file}"}`;assert.equal(visualizeLine(plain),wrapped);}
  const res=new EventEmitter();res.writeHead=()=>{};res.write=x=>(res.chunks??=[]).push(x);res.end=()=>{};
  const s=new ResponseStream(res);const i=s.startText();
  const text=`Here is the layout.\n\n${ref}\n\nSwitch tabs.\n\n\`\`\`text\n${ref}\n\`\`\`\nvisualize is a skill.\n${ref}`;
@@ -655,7 +656,7 @@ test('the shell notes follow the shell the host reports, not the system the brid
  const exec=rules=>({type:'custom',name:'exec',description:'### `exec_command`\nRuns a command.\n'+rules+'\n### `apply_patch`\nEdits files.'});
  const told=tool=>systemPrompt({input:[{type:'message',role:'user',content:'hi'}],tools:[tool]},{name:'Claude Opus'})+normalizeTools([tool])[0].description;
  const windows=told(exec('Windows safety rules:\n- Use one shell.')),unix=told(exec('shell?: string; In PowerShell, false skips profiles.'));
- assert.match(windows,/Remove-Item -LiteralPath path -Recurse without -Force/);assert.match(windows,/Select-Object -First, Measure-Object -Line, or max_output_tokens/);
+ assert.match(windows,/Remove-Item -LiteralPath path -Recurse without -Force/);assert.match(windows,/Get-Content and Select-String garble .* unless you add -Encoding UTF8/);assert.match(windows,/Select-Object -First, Measure-Object -Line, or max_output_tokens/);
  assert.doesNotMatch(windows,/rm -rf|mktemp|nohup|wc -l|grep/);
  assert.match(unix,/rm -f or rm -rf/);assert.match(unix,/head, grep -c, wc -l/);assert.doesNotMatch(unix,/Remove-Item|Start-Process/);
  assert.match(systemPrompt({input:[],tools:[{type:'function',name:'exec_command',description:'Windows safety rules:'}]},{name:'Claude Opus'}),/The shell is PowerShell/);

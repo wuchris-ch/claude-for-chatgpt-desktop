@@ -78,6 +78,13 @@ test('turning the picker on and off restores the file byte for byte',t=>{
   }
   const none=profile(t,null);none.on();none.off();assert.equal(fs.existsSync(none.config),false);
 });
+test('a move to another port keeps the file from before the first install as what comes back',t=>{
+  const text='model = "gpt-6"\n\n[t]\nb = 2\n';const p=profile(t,text);p.on();
+  fs.writeFileSync(p.config,fs.readFileSync(p.config,'utf8').replace('"gpt-6"','"claude-opus"'));
+  assert.equal(pickerOn({codex:p.codex,runtime:p.runtime,port:19481,key:'fixture_key-1'}).changed,true);
+  const now=fs.readFileSync(p.config,'utf8');assert.match(now,/127\.0\.0\.1:19481/);assert.match(now,/claude-opus/);assert.doesNotMatch(now,/19480/);
+  p.off();assert.equal(fs.readFileSync(p.config,'utf8'),text);
+});
 test('later changes by the app stay when the picker is turned off',t=>{
   const p=profile(t,'model = "gpt-6"\n\n[t]\nb = 2\n');p.on();
   fs.writeFileSync(p.config,fs.readFileSync(p.config,'utf8').replace('gpt-6','claude-opus')+'\n[new]\nc = 3\n');

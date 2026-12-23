@@ -1,7 +1,6 @@
 // Installs or updates the bridge on Windows. install.ps1 downloads this
 // release and runs it; from a clone: node scripts/windows/install.mjs
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {execFileSync, spawnSync} from 'node:child_process';
@@ -10,11 +9,12 @@ import {fileURLToPath} from 'node:url';
 import {findClaude} from '../../src/platform/find-claude.mjs';
 import {isPrivate, makePrivate, readJson, readOr, writeAtomic} from './files.mjs';
 import {pickerOn, pickerStatus} from './picker.mjs';
+import {FIRST_PORT, pickPort} from './port.mjs';
 import {takeLock} from './service.mjs';
 import {defaultRuntime, endProcesses, pauseTask, registerTask, removeTask, startTask, taskName, taskState} from './task.mjs';
 
 const ROOT=fileURLToPath(new URL('../..',import.meta.url));
-const FIRST_PORT=19480,PORTS=20,KEEP=['src','scripts','claude-models.json','package.json','package-lock.json','LICENSE','README.md'];
+const KEEP=['src','scripts','claude-models.json','package.json','package-lock.json','LICENSE','README.md'];
 const BUSY_WAIT_MS=20000,START_WAIT_MS=30000,STOP_WAIT_MS=15000;
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const until=async(check,ms,step=250)=>{const end=Date.now()+ms;for(;;){const value=await check();if(value)return value;if(Date.now()>end)return null;await sleep(step);}};
@@ -23,11 +23,6 @@ export class Stop extends Error {}
 
 export async function health(port,token) {
   try{const r=await fetch(`http://127.0.0.1:${port}/health`,{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(2000)});return r.ok?await r.json():null;}catch{return null;}
-}
-const portFree=port=>new Promise(resolve=>{const s=net.createServer();s.once('error',()=>resolve(false));s.listen(port,'127.0.0.1',()=>s.close(()=>resolve(true)));});
-async function pickPort(preferred) {
-  for(const port of [preferred,...Array.from({length:PORTS},(_,i)=>FIRST_PORT+i)])if(await portFree(port))return port;
-  throw new Stop(`Every port from ${FIRST_PORT} to ${FIRST_PORT+PORTS-1} is in use. Close the program that uses them and run this again.`);
 }
 const secret=(file,bytes)=>{if(!readOr(file)?.toString().trim())fs.writeFileSync(file,randomBytes(bytes).toString('base64url'));return fs.readFileSync(file,'utf8').trim();};
 
@@ -57,6 +52,20 @@ export function stage(root,releases,version) {
   if(process.env.CLAUDE_BRIDGE_COPY_MODULES==='1'&&fs.existsSync(modules))fs.cpSync(modules,path.join(app,'node_modules'),{recursive:true});
   else npm(app);
   return app;
+}
+
+// Each release has its own copy of node.exe. The service then goes on when
+// Node.js is updated, removed or switched by a version manager, and it never
+// holds the PC's own node.exe open.
+function ownNode(app) {
+  const node=path.join(app,'node.exe');
+  try {
+    fs.copyFileSync(process.execPath,node);
+    if(spawnSync(node,['-p','1+1'],{encoding:'utf8',windowsHide:true,timeout:30000}).stdout?.trim()==='2')return node;
+  } catch {}
+  // Some builds of Node.js need files beside them.
+  fs.rmSync(node,{force:true});
+  return fs.realpathSync(process.execPath);
 }
 
 // Asks the bridge to stop, which lets Claude Code save its chats, and ends it
@@ -112,12 +121,13 @@ export async function install({root=ROOT,runtime=defaultRuntime(),codex=process.
 
     say(previous?'Updating the background service':'Installing the background service');
     await stopBridge(runtime,oldPort,token);
-    const port=await pickPort(oldPort);
-    const launch={...previous,app,previous:previous?.app??null,version,node:process.execPath,claude,port,auth,web_search:previous?.web_search??false,models_file:env.CLAUDE_BRIDGE_MODELS||previous?.models_file||null,task:taskName(runtime)};
+    const port=await pickPort(oldPort),node=ownNode(app);
+    if(!port)throw new Stop('No free port was found for the bridge. Restart the PC and run this again.');
+    const launch={...previous,app,previous:previous?.app??null,version,node,claude,port,auth,web_search:previous?.web_search??false,models_file:env.CLAUDE_BRIDGE_MODELS||previous?.models_file||null,task:taskName(runtime)};
     try {
       for(const name of ['start.mjs','uninstall.ps1'])writeAtomic(path.join(runtime,name),fs.readFileSync(path.join(app,'scripts','windows',name)));
       writeAtomic(launchFile,JSON.stringify(launch,null,2));
-      registerTask(runtime,process.execPath);
+      registerTask(runtime,node);
       await startBridge(runtime,port,token,version);
     } catch(error) {
       await stopBridge(runtime,port,token).catch(()=>{});
