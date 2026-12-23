@@ -90,5 +90,39 @@ class FallbackUninstall(unittest.TestCase):
         self.assertEqual(config.read_text(), '[x]\nmodel = "claude-opus-5-5"\n')
 
 
+@unittest.skipUnless(sys.platform == 'darwin' and pathlib.Path('/Applications/ChatGPT.app').is_dir(), 'needs macOS with ChatGPT installed')
+class ClaudeCodeVersion(unittest.TestCase):
+    """The checks before anything is downloaded or changed. There is no terminal to answer a question."""
+    def run_with(self, version):
+        with tempfile.TemporaryDirectory(prefix='claude-install-sh-') as folder:
+            base = pathlib.Path(folder)
+            for name in ('bin', 'stubs', 'codex', 'home'):
+                (base/name).mkdir()
+            shutil.copy(ROOT/'install.sh', base/'bin/install.sh')
+            (base/'codex/models_cache.json').write_text('{"models":[]}')
+            def stub(name, body):
+                (base/'stubs'/name).write_text('#!/bin/sh\n'+body+'\n')
+                (base/'stubs'/name).chmod(0o755)
+            stub('claude', f'[ "$1" = --version ] && echo "{version} (Claude Code)" || echo \'{{"loggedIn": true}}\'')
+            stub('node', 'echo 24')
+            # Stops the run at the download, after every check has passed.
+            stub('git', '[ "$1" = --version ] && exit 0; echo reached-download >&2; exit 9')
+            env = {**os.environ, 'HOME': str(base/'home'), 'CODEX_HOME': str(base/'codex'),
+                   'CLAUDE_BRIDGE_RUNTIME': str(base/'runtime'), 'PATH': f'{base}/stubs:/usr/bin:/bin'}
+            return subprocess.run(['bash', str(base/'bin/install.sh')], env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, start_new_session=True)
+
+    def test_a_version_the_bridge_cannot_use_stops_before_the_download(self):
+        for version in ('2.1.99', '2.1.320', '1.9.400'):
+            result = self.run_with(version)
+            self.assertIn('too old for the bridge', result.stderr, version)
+            self.assertNotIn('reached-download', result.stderr)
+
+    def test_a_usable_version_goes_on(self):
+        for version in ('2.1.321', '2.1.354', '2.2.0', '3.0.1'):
+            result = self.run_with(version)
+            self.assertIn('reached-download', result.stderr, version+result.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

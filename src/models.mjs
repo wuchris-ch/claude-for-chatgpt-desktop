@@ -37,8 +37,10 @@ export function parseModels(config) {
   if(!seen.has(fallback))throw new Error(`Default model ${fallback} is not in the catalog.`);
   // The entry that writes chat titles, when the catalog names one.
   const title=config.title_model??null;
+  const prediction=config.prediction_model??null;
+  if(prediction!==null&&!list.some(m=>m.slug===prediction))throw new Error(`Prediction model ${prediction} is not in the catalog.`);
   if(title!==null&&!seen.has(title))throw new Error(`Title model ${title} is not in the catalog.`);
-  return Object.freeze({list:Object.freeze(list),default:fallback,title:title===null?null:list.find(m=>m.slug===title),get:slug=>list.find(m=>m.slug===slug)});
+  return Object.freeze({list:Object.freeze(list),default:fallback,title:title===null?null:list.find(m=>m.slug===title),prediction:list.find(m=>m.slug===(prediction??title))??null,get:slug=>list.find(m=>m.slug===slug)});
 }
 
 // Claude Code reports the model it started. An alias accepts any model of its

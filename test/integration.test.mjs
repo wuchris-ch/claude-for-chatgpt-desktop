@@ -347,6 +347,21 @@ test('a reply to a mid-turn message written only in thinking is shown before the
  const final=JSON.stringify(output(await(await post({...first,input:[...input,...out,{type:'custom_tool_call_output',call_id:out[1].call_id,output:'next done'}]})).text()));
  assert.match(final,/DONE/);
 });
+test('a Claude turn that ends on the browser completion line alone goes on to the reply, once',async t=>{
+ const {post,logs}=await setup(t);
+ const out=output(await(await post(request('browser-lone'))).text());
+ assert.deepEqual(out.map(x=>[x.phase,x.content[0].text]),[['commentary','::browser-complete{title="Checked the dock page"}'],['final_answer','The dock page is checked.']]);
+ assert.equal(logs.filter(x=>x.event==='claude_start').length,1);
+ assert.equal(logs.filter(x=>x.event==='completion_line_continued').length,1);
+ assert.equal(logs.filter(x=>x.event==='turn_complete').length,1);assert.equal(logs.some(x=>x.event==='error'),false);
+});
+test('a second Claude response with only the completion line ends the turn, since the note goes once a turn',async t=>{
+ const {post,logs}=await setup(t);
+ const out=output(await(await post(request('browser-lone-twice'))).text());
+ // The line has no message of its own when it is the whole text, so nothing else is shown.
+ assert.equal(out.filter(x=>x.type==='message').every(x=>x.content[0].text.startsWith('::browser-complete')),true);
+ assert.equal(logs.filter(x=>x.event==='completion_line_continued').length,1);assert.equal(logs.filter(x=>x.event==='turn_complete').length,1);
+});
 test('a summary of prose Claude wrote in its thinking is shown as commentary, and reasoning stays private',async t=>{
  const {post,logs}=await setup(t);const first=request('narrate-then-tool');
  const out=output(await(await post(first)).text());
@@ -459,6 +474,16 @@ test('a developer note added during a tool cycle reaches Claude with the result,
  assert.match(final,/RESULT/);assert.match(final,/STEERED/);assert.match(final,/developer_message.*image_resize_notice/);
  assert.equal(fs.readFileSync(path.join(dir,'fake-starts'),'utf8').trim().split('\n').length,1);
  assert.equal(logs.some(x=>['instructions_changed','tool_cycle_interrupted','history_branch_rebuilt','error'].includes(x.event)),false);
+});
+test('command session snapshots alone during a tool cycle do not steer, so the turn and its final answer stay whole',async t=>{
+ const {post,logs,dir}=await setup(t);const first=request('invoke-tool');
+ const call=output(await(await post(first)).text())[0];
+ const snap=s=>({type:'message',role:'developer',content:[{type:'input_text',text:`<command_sessions>\nCurrent command sessions for this thread (supersedes earlier snapshots).\n${s}\n</command_sessions>`}]});
+ const final=JSON.stringify(output(await(await post({...first,input:[...first.input,call,snap('96288: running'),{type:'custom_tool_call_output',call_id:call.call_id,output:'completed once'},snap('None.')]})).text()));
+ assert.match(final,/RESULT/);assert.doesNotMatch(final,/STEERED/);assert.doesNotMatch(final,/command_sessions/);
+ assert.equal(logs.some(x=>x.event==='user_steering'),false);
+ assert.equal(fs.readFileSync(path.join(dir,'fake-starts'),'utf8').trim().split('\n').length,1);
+ assert.equal(logs.some(x=>['tool_cycle_interrupted','history_branch_rebuilt','error'].includes(x.event)),false);
 });
 test('a developer note added between turns arrives with the next message and leaves the system prompt unchanged',async t=>{
  const {post,logs,dir}=await setup(t);const first=request('hello');
@@ -611,7 +636,7 @@ test('the log records each API request, a retry, the plan\'s use and what a turn
  const first=request('log-probe one');const a=await(await post(first)).text();assert.match(JSON.stringify(output(a)),/LOGGED/);
  const pick=(event,keys)=>logs.filter(x=>x.event===event).map(x=>Object.fromEntries(keys.map(k=>[k,x[k]])));
  assert.deepEqual(pick('request',['thread','model']),[{thread:'fixture',model:MODEL}]);
- assert.deepEqual(pick('api_request',['model','auth','ttft_ms','input','cache_read','cache_write','cache_write_5m']),[{model:'claude-opus-5-5',auth:'claude_login',ttft_ms:1454,input:2,cache_read:42337,cache_write:646,cache_write_5m:undefined}]);
+ assert.deepEqual(pick('api_request',['model','auth','ttft_ms','input','cache_read','cache_write','cache_write_5m']),[{model:'claude-opus-5-6',auth:'claude_login',ttft_ms:1454,input:2,cache_read:42337,cache_write:646,cache_write_5m:undefined}]);
  // Claude Code names the status error_status; the bridge read error.status and logged nothing.
  assert.deepEqual(pick('upstream_retry',['attempt','max','status','error','delay_ms']),[{attempt:1,max:10,status:529,error:'server_error',delay_ms:1200}]);
  assert.deepEqual(pick('plan_use',['status','type','five_hour','seven_day','overage']),[{status:'allowed',type:'seven_day',five_hour:31,seven_day:25,overage:undefined}]);
@@ -668,8 +693,8 @@ test('a desktop helper that asks for an OpenAI model runs on Haiku, and other re
  assert.match(JSON.stringify(output(a)),/Fixture title/);
  assert.equal(events(a).findLast(x=>x.type==='response.completed').response.model,'gpt-6-luna');
  const starts=()=>logs.filter(x=>x.event==='claude_start').map(x=>[x.model,x.claude_model,x.effort]);
- assert.deepEqual(starts(),[['claude-haiku','haiku','low']]);
- assert.ok(logs.some(x=>x.event==='request'&&x.model==='claude-haiku'&&x.helper_for==='gpt-6-luna'&&x.source==='thread_description'&&!x.title_for));
+ assert.deepEqual(starts(),[['claude-sonnet','sonnet','low']]);
+ assert.ok(logs.some(x=>x.event==='request'&&x.model==='claude-sonnet'&&x.helper_for==='gpt-6-luna'&&x.source==='thread_description'&&!x.title_for));
  // Anything else keeps the plain refusal: no structured answer, no thread source, a user's thread, a code review, the approvals reviewer.
  const refused=[[{...describe,text:undefined},{thread_source:'thread_description'}],[describe,undefined],[describe,{thread_source:'user'}],[describe,{thread_source:'code_review'}],
   [{...describe,model:'codex-auto-review'},{thread_source:'guardian_review'}]];
@@ -691,7 +716,7 @@ test('a title request runs with no tools, and one that gets no reply is started 
  assert.match(JSON.stringify(output(a)),/Fixture title/);
  // The app sends the chat's tools with a title request. None reach the model.
  assert.equal(logs.find(x=>x.event==='request').tools,0);
- assert.deepEqual(logs.filter(x=>x.event==='title_stalled').map(x=>[x.waited_ms,x.model]),[[150,'claude-haiku']]);
+ assert.deepEqual(logs.filter(x=>x.event==='title_stalled').map(x=>[x.waited_ms,x.model]),[[150,'claude-sonnet']]);
  assert.equal(logs.filter(x=>x.event==='title_retry').length,1);assert.equal(logs.filter(x=>x.event==='claude_start').length,2);
  assert.equal(logs.filter(x=>x.event==='turn_complete').length,1);assert.deepEqual(logs.filter(x=>x.event==='error'),[]);
  // A second stall is left to the app's own limit, and a chat's turn is never restarted.
@@ -708,8 +733,8 @@ test('a chat title request runs on Haiku, and its response names the model the d
  assert.match(JSON.stringify(output(a)),/Fixture title/);
  assert.equal(events(a).findLast(x=>x.type==='response.completed').response.model,'claude-fable');
  const starts=()=>logs.filter(x=>x.event==='claude_start').map(x=>[x.model,x.claude_model,x.effort]);
- assert.deepEqual(starts(),[['claude-haiku','haiku','low']]);
- assert.ok(logs.some(x=>x.event==='request'&&x.model==='claude-haiku'&&x.title_for==='claude-fable'));
+ assert.deepEqual(starts(),[['claude-sonnet','sonnet','low']]);
+ assert.ok(logs.some(x=>x.event==='request'&&x.model==='claude-sonnet'&&x.title_for==='claude-fable'));
  // The chat's own turn, and any other structured request, run on the model asked for.
  await(await post({...request('hello'),model:'claude-fable'})).text();
  assert.deepEqual(starts().at(-1),['claude-fable','fable','high']);
@@ -739,7 +764,7 @@ test('Claude Code keeps the one-hour prompt cache and no MCP discovery cache, wh
  process.env.MCP_DISCOVERY_CACHE='1';process.env.CLAUDE_CODE_PROMPT_CACHE_TTL='5m';
  t.after(()=>{delete process.env.MCP_DISCOVERY_CACHE;delete process.env.CLAUDE_CODE_PROMPT_CACHE_TTL;});
  const {post}=await setup(t);
- assert.match(JSON.stringify(output(await(await post(request('env-probe'))).text())),/ ttl:1h discovery:0 /);
+ assert.match(JSON.stringify(output(await(await post(request('env-probe'))).text())),/ ttl:1h discovery:0 autocompact:off /);
 });
 const probe=async(post,text,body={},thread='fixture')=>{
  const out=output(await(await post({...request(text),...body},{headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json','thread-id':thread}})).text());
@@ -782,33 +807,43 @@ test('each catalog model starts Claude Code with its own model, effort and name;
  const fable=await probe(post,'model-probe',{model:'claude-fable'},'t-fable');
  assert.deepEqual([fable.requested,fable.model,fable.effort,fable.identity],['fable','claude-fable-5-2','high','Claude Fable 5.2']);
  const opus=await probe(post,'model-probe',{},'t-opus');
- assert.deepEqual({requested:opus.requested,model:opus.model,effort:opus.effort,identity:opus.identity,webSearch:opus.webSearch},{requested:'opus',model:'claude-opus-5-5',effort:'medium',identity:'Claude Opus 5.5',webSearch:false});
+ assert.deepEqual({requested:opus.requested,model:opus.model,effort:opus.effort,identity:opus.identity,webSearch:opus.webSearch},{requested:'opus',model:'claude-opus-5-6',effort:'medium',identity:'Claude Opus 5.6',webSearch:false});
  const sonnet=await probe(post,'model-probe',{model:'claude-sonnet',reasoning:{effort:'high'}},'t-sonnet');
- assert.deepEqual([sonnet.requested,sonnet.model,sonnet.effort,sonnet.identity],['sonnet','claude-sonnet-5-5','high','Claude Sonnet 5.5']);
+ assert.deepEqual([sonnet.requested,sonnet.model,sonnet.effort,sonnet.identity],['sonnet','claude-sonnet-5-6','high','Claude Sonnet 5.6']);
  const haiku=await probe(post,'model-probe',{model:'claude-haiku',reasoning:{effort:'medium'}},'t-haiku');
  assert.deepEqual([haiku.requested,haiku.model,haiku.effort,haiku.identity],['haiku','claude-haiku-5-5','medium','Claude Haiku 5.5']);
  assert.deepEqual(logs.filter(x=>x.event==='claude_start').map(x=>[x.model,x.claude_model,x.effort]),[['claude-fable','fable','high'],['claude-opus','opus','medium'],['claude-sonnet','sonnet','high'],['claude-haiku','haiku','medium']]);
- assert.deepEqual(logs.filter(x=>x.event==='turn_complete').map(x=>x.model),['claude-fable-5-2','claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5']);
+ assert.deepEqual(logs.filter(x=>x.event==='turn_complete').map(x=>x.model),['claude-fable-5-2','claude-opus-5-6','claude-sonnet-5-6','claude-haiku-5-5']);
  const fixed=await setup(t,{models:parseModels({models:[{slug:'haiku-4-5',claude_model:'claude-haiku-4-5-20251001',display_name:'Claude Haiku 4.5',efforts:[],context_window:200000}]})});
  const old=await probe(fixed.post,'model-probe',{model:'haiku-4-5',reasoning:{effort:'medium'}},'t-haiku-4-5');
  assert.deepEqual([old.model,old.effort,old.identity],['claude-haiku-4-5-20251001',null,'Claude Haiku 4.5']);
 });
 test('unknown models and unsupported efforts are refused before Claude Code starts',async t=>{
  const {post,logs}=await setup(t);
- const unknown=await post({...request('x'),model:'claude-opus-5-5'});assert.equal(unknown.status,400);
- assert.match((await unknown.json()).error.message,/Unknown model claude-opus-5-5\. This bridge serves claude-fable, claude-opus, claude-sonnet, claude-haiku\. There is no fallback model\./);
+ const unknown=await post({...request('x'),model:'claude-opus-5-6'});assert.equal(unknown.status,400);
+ assert.match((await unknown.json()).error.message,/Unknown model claude-opus-5-6\. This bridge serves claude-fable, claude-opus, claude-sonnet, claude-haiku\. There is no fallback model\./);
  const effort=await post({...request('x'),model:'claude-sonnet',reasoning:{effort:'ultra'}});assert.equal(effort.status,400);
- assert.match((await effort.json()).error.message,/Claude Sonnet 5\.5 does not support ultra effort/);
+ assert.match((await effort.json()).error.message,/Claude Sonnet 5\.6 does not support ultra effort/);
  assert.equal(logs.some(x=>x.event==='claude_start'),false);
 });
-test('an alias is pinned to the model Claude Code first started for it',async t=>{
+test('once an alias has started, the other internal model choices are pinned to that model, and the alias stays free',async t=>{
  const {post}=await setup(t);
  const first=request('model-probe');
  const a=output(await(await post(first)).text());
  assert.deepEqual(JSON.parse(a[0].content[0].text.slice(6)).pins,{fable:null,opus:null,sonnet:null,haiku:null,subagent:null});
  const second=JSON.parse(output(await(await post({...first,input:[...first.input,...a,...request('model-probe again','user2').input]})).text())[0].content[0].text.slice(6));
  assert.equal(second.resume,true);
- assert.deepEqual(second.pins,{fable:'claude-opus-5-5',opus:'claude-opus-5-5',sonnet:'claude-opus-5-5',haiku:'claude-opus-5-5',subagent:'claude-opus-5-5'});
+ assert.deepEqual(second.pins,{fable:'claude-opus-5-6',opus:null,sonnet:'claude-opus-5-6',haiku:'claude-opus-5-6',subagent:'claude-opus-5-6'});
+});
+test('a Claude Code update that moves an alias reaches a running bridge: the next turn runs the new release',async t=>{
+ const {b,post,logs}=await setup(t);const first=request('model-probe');
+ withEnv(t,{FAKE_CLAUDE_OPUS:'claude-opus-5-5'});
+ const a=output(await(await post(first)).text());assert.equal(JSON.parse(a[0].content[0].text.slice(6)).model,'claude-opus-5-5');
+ assert.equal(b.label(b.models.get('claude-opus')),'Claude Opus 5.5');
+ process.env.FAKE_CLAUDE_OPUS='claude-opus-5-6';
+ const second=JSON.parse(output(await(await post({...first,input:[...first.input,...a,...request('model-probe again','user2').input]})).text())[0].content[0].text.slice(6));
+ assert.equal(second.model,'claude-opus-5-6');assert.equal(second.resume,true);
+ assert.equal(b.label(b.models.get('claude-opus')),'Claude Opus 5.6');assert.equal(logs.some(x=>x.event==='error'),false);
 });
 test('an alias accepts another version of its family; a pinned id or another family is refused',async t=>{
  withEnv(t,{FAKE_CLAUDE_MODEL:'claude-opus-5-6'});
@@ -817,36 +852,36 @@ test('an alias accepts another version of its family; a pinned id or another fam
  const pinned=await setup(t,{models:parseModels({models:[{slug:'opus-pinned',claude_model:'claude-opus-5-5',display_name:'Claude Opus 5.5',efforts:['low','medium'],context_window:1000000}]})});
  assert.match(failure(await(await pinned.post({...request('hello'),model:'opus-pinned'})).text()),/Claude Code started claude-opus-5-6 for Claude Opus 5\.5 \(claude-opus-5-5\)\. The bridge does not switch models silently\./);
  process.env.FAKE_CLAUDE_MODEL='claude-sonnet-5-5';
- assert.match(failure(await(await alias.post(request('hello','u9'),{headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json','thread-id':'other-family'}})).text()),/started claude-sonnet-5-5 for Claude Opus 5\.5 \(opus\)/);
+ assert.match(failure(await(await alias.post(request('hello','u9'),{headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json','thread-id':'other-family'}})).text()),/started claude-sonnet-5-5 for Claude Opus 5\.6 \(opus\)/);
 });
 test('a new version from an alias renames its entry, and the name survives a restart without pinning the alias',async t=>{
  withEnv(t,{FAKE_CLAUDE_MODEL:'claude-opus-5-6'});
  const {b,dir,post}=await setup(t);
  const names=async bridge=>(await(await fetch(bridge.url+'/v1/models',{headers:{Authorization:'Bearer fixture-secret'}})).json()).data.map(m=>m.display_name);
- assert.deepEqual(await names(b),['Claude Fable 5.2','Claude Opus 5.5','Claude Sonnet 5.5','Claude Haiku 5.5']);
+ assert.deepEqual(await names(b),['Claude Fable 5.2','Claude Opus 5.6','Claude Sonnet 5.6','Claude Haiku 5.5']);
  const first=await probe(post,'model-probe',{},'t-new');
- assert.equal(first.identity,'Claude Opus 5.5');
- assert.deepEqual(await names(b),['Claude Fable 5.2','Claude Opus 5.6','Claude Sonnet 5.5','Claude Haiku 5.5']);
+ assert.equal(first.identity,'Claude Opus 5.6');
+ assert.deepEqual(await names(b),['Claude Fable 5.2','Claude Opus 5.6','Claude Sonnet 5.6','Claude Haiku 5.5']);
  assert.equal((await probe(post,'model-probe',{},'t-next')).identity,'Claude Opus 5.6');
  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'started-models.json'),'utf8')),{'claude-opus':'claude-opus-5-6'});
  await b.close();
  const again=await startBridge({stateDir:dir,token:'fixture-secret',port:0,claude:fixture});
  t.after(()=>again.close());
- assert.deepEqual(await names(again),['Claude Fable 5.2','Claude Opus 5.6','Claude Sonnet 5.5','Claude Haiku 5.5']);
+ assert.deepEqual(await names(again),['Claude Fable 5.2','Claude Opus 5.6','Claude Sonnet 5.6','Claude Haiku 5.5']);
  assert.equal(again.resolvedModels.size,0);
  const restarted=await probe((body,extra)=>fetch(again.url+'/v1/responses',{method:'POST',body:JSON.stringify(body),...extra}),'model-probe',{},'t-restart');
  assert.deepEqual([restarted.identity,restarted.pins.opus],['Claude Opus 5.6',null]);
 });
 test('a fallback model mid-turn fails the turn instead of switching silently',async t=>{
  const {post,logs}=await setup(t);
- assert.match(failure(await(await post(request('fallback-model'))).text()),/answered with claude-opus-4-8 instead of claude-opus-5-5\. Its safety classifiers can re-run a flagged request on a fallback model/);
+ assert.match(failure(await(await post(request('fallback-model'))).text()),/answered with claude-opus-4-8 instead of claude-opus-5-6\. Its safety classifiers can re-run a flagged request on a fallback model/);
  assert.equal(logs.some(x=>x.event==='turn_complete'),false);
 });
 test('switching Claude models between turns resumes the native session on the new model',async t=>{
  const {post,logs}=await setup(t);const first=request('model-probe');
  const a=output(await(await post(first)).text());
  const next=JSON.parse(output(await(await post({...first,model:'claude-sonnet',input:[...first.input,...a,...request('model-probe on sonnet','user2').input]})).text())[0].content[0].text.slice(6));
- assert.deepEqual([next.requested,next.model,next.resume,next.identity],['sonnet','claude-sonnet-5-5',true,'Claude Sonnet 5.5']);
+ assert.deepEqual([next.requested,next.model,next.resume,next.identity],['sonnet','claude-sonnet-5-6',true,'Claude Sonnet 5.6']);
  assert.ok(logs.some(x=>x.event==='model_switched'&&x.from==='claude-opus'&&x.to==='claude-sonnet'));
  assert.equal(logs.some(x=>['history_branch_rebuilt','regeneration_rebuilt','error'].includes(x.event)),false);
 });
@@ -862,12 +897,12 @@ test('a compaction fork keeps the session model even when the desktop asks with 
  const {post,logs}=await setup(t);const first={...request('hello'),model:'claude-sonnet',reasoning:{effort:'low'}};
  const answer=output(await(await post(first)).text());
  const report=JSON.parse((await checkpoint(await compact(post,{...first,model:'claude-opus',reasoning:{effort:'high'},input:[...first.input,...answer,request('next question','user2').input[0]]}))).replace(/^FORK /,''));
- assert.equal(report.fork,true);assert.equal(report.model,'claude-sonnet-5-5');assert.equal(report.effort,'low');
+ assert.equal(report.fork,true);assert.equal(report.model,'claude-sonnet-5-6');assert.equal(report.effort,'low');
  assert.ok(logs.some(x=>x.event==='compaction_fork'));
 });
 test('the models endpoint and health check list the catalog, auth mode and search setting',async t=>{
  const {b}=await setup(t);const get=p=>fetch(b.url+p,{headers:{Authorization:'Bearer fixture-secret'}}).then(r=>r.json());
- assert.deepEqual((await get('/v1/models')).data.map(m=>[m.id,m.display_name]),[['claude-fable','Claude Fable 5.2'],['claude-opus','Claude Opus 5.5'],['claude-sonnet','Claude Sonnet 5.5'],['claude-haiku','Claude Haiku 5.5']]);
+ assert.deepEqual((await get('/v1/models')).data.map(m=>[m.id,m.display_name]),[['claude-fable','Claude Fable 5.2'],['claude-opus','Claude Opus 5.6'],['claude-sonnet','Claude Sonnet 5.6'],['claude-haiku','Claude Haiku 5.5']]);
  const health=await get('/health');
  assert.deepEqual([health.models,health.auth,health.web_search],[['claude-fable','claude-opus','claude-sonnet','claude-haiku'],'claude_login',false]);
 });
@@ -959,6 +994,25 @@ test('when GPT answers between two Claude turns, the resumed session receives it
  assert.ok(logs.some(x=>x.event==='other_model_turns'&&x.items===6));
  assert.equal(logs.some(x=>x.event==='history_branch_rebuilt'),false);
 });
+test('the settings record the runtime adds after each message is not another model\'s turn',async t=>{
+ // Runtime 0.179 puts one after the new user message, in every turn.
+ const setting=effort=>({type:'configuration_update',reasoning:{effort}});
+ const {post,logs}=await setup(t);const first=request('remember fixture');first.input.push(setting('low'));
+ const a=output(await(await post(first)).text());
+ await waitUntil(()=>logs.some(x=>x.event==='claude_exit'));
+ const second={...first,input:[...first.input,...a,request('echo-input second','u2').input[0],setting('high')]};
+ const b=output(await(await post(second)).text());
+ assert.doesNotMatch(JSON.stringify(b),/other_model_turns|history_message/);
+ assert.equal(logs.filter(x=>x.event==='claude_start').at(-1).resume,true);
+ assert.ok(!logs.some(x=>['other_model_turns','history_import','history_branch_rebuilt'].includes(x.event)));
+});
+test('a settings record after a stopped message is not another model\'s turn',async t=>{
+ const {post,logs,dir}=await setup(t);const first=request('slow-response');first.input.push({type:'configuration_update',reasoning:{effort:'low'}});
+ await stopWhileStreaming(post,first,logs);
+ const report=resumed(output(await(await post({...first,input:[...first.input,...request('go on','user2').input,{type:'configuration_update',reasoning:{effort:'low'}}]})).text()));
+ assert.match(report.request,/go on/);assert.doesNotMatch(report.request,/other_model_turns/);
+ assert.equal(report.resume,record(dir,logs).claudeId);
+});
 test('an image from the user\'s ChatGPT files reaches Claude as a note, and the thread keeps working',async t=>{
  const {post}=await setup(t);const first=request('echo-input what is in this image?');
  first.input[0].content.push({type:'input_image',image_url:'',file_id:'file_00000000abc'});
@@ -1017,7 +1071,7 @@ test('a message sent after an API error follows the note, and an error that is n
 test('a message the safety filter flags ends with a plain note, and Claude Code does not run it again on another model',async t=>{
  const {post,logs,dir}=await setup(t);const first=request('safety-flag please');
  const said=failure(await(await post(first)).text());
- assert.match(said,/^Claude Opus 5\.5's safety filter flagged this message, so it did not reply\. The bridge runs only the model you picked, so Claude Code does not retry on an older model\. To continue, switch this chat to Claude Haiku 5\.5 or rephrase the message\.\n\nAPI Error: Opus 5\.5's safeguards flagged/);
+ assert.match(said,/^Claude Opus 5\.6's safety filter flagged this message, so it did not reply\. The bridge runs only the model you picked, so Claude Code does not retry on an older model\. To continue, switch this chat to Claude Haiku 5\.5 or rephrase the message\.\n\nAPI Error: Opus 5\.5's safeguards flagged/);
  assert.match(said,/Request ID: req_fixture/);assert.doesNotMatch(said,/instead of/);
  assert.ok(logs.some(x=>x.event==='safety_flag'&&x.model==='claude-opus'));
  // The turn resumes on the model the user switches to.
@@ -1168,6 +1222,8 @@ test('when Claude Code refuses to drop a withdrawn turn, the same request rebuil
  const out=JSON.stringify(output(text));assert.match(out,/REPLAY/);assert.match(out,/refuse-truncation edited/);
  assert.deepEqual(logs.filter(x=>['withdrawn_turn_dropped','withdrawn_turn_refused','interrupted_turn_recovery','history_import'].includes(x.event)).map(x=>x.event),['withdrawn_turn_dropped','withdrawn_turn_refused','interrupted_turn_recovery','history_import']);
  assert.equal(logs.some(x=>x.event==='error'),false);
+ // The exit that was not clean says the bridge did not ask for it; a clean exit carries no extra fields.
+ assert.equal(logs.find(x=>x.event==='claude_exit'&&x.code===1).stopping,false);assert.ok(logs.filter(x=>x.event==='claude_exit'&&x.code===0).every(x=>!('stopping' in x)));
 });
 test('a withdrawn message whose turn reached the host with a tool call is rebuilt',async t=>{
  const {post,logs,b}=await setup(t);const first=request('hello');

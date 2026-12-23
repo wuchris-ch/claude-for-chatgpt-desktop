@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]/'scripts'))
-from release import switch_release
+from release import remove_tree, switch_release
 
 
 class ReleaseTests(unittest.TestCase):
@@ -59,3 +59,14 @@ class ReleaseTests(unittest.TestCase):
                            lambda:self.fail('unexpected stop'),lambda:self.fail('unexpected restart'))
             self.assertTrue((app/'new').exists())
             self.assertTrue((root/'app-previous/old').exists())
+
+    def test_remove_tree_deletes_read_only_folders_and_leaves_what_links_point_to(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=pathlib.Path(temp);kept=root/'kept';kept.mkdir();(kept/'file').touch();kept.chmod(0o500)
+            runtime=root/'runtime';inner=runtime/'user-data/generation/runtime';inner.mkdir(parents=True)
+            (inner/'node').touch();(inner/'link').symlink_to(kept, target_is_directory=True)
+            (inner/'node').chmod(0o400);inner.chmod(0o500);inner.parent.chmod(0o500)
+            remove_tree(runtime)
+            self.assertFalse(runtime.exists())
+            self.assertEqual(kept.stat().st_mode & 0o777, 0o500);self.assertTrue((kept/'file').exists())
+            kept.chmod(0o700)

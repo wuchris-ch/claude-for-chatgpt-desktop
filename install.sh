@@ -157,6 +157,20 @@ fi
 
 command -v claude >/dev/null \
   || fail "Claude Code is not installed. Install it (https://code.claude.com/docs/en/setup), run claude once to sign in, then run this again."
+# The bridge relies on what Claude Code does since 2.1.321. Opus 5.6 and
+# Sonnet 5.6 need 2.1.354; an older one runs the 5.5 models. Homebrew and npm
+# copies print their own update command instead.
+claude_version() { claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true; }
+older() { [ -n "$1" ] && [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" = "$1" ]; }
+if older "$(claude_version)" 2.1.354; then
+  if ask "Claude Code $(claude_version) is installed. Update it, so Opus 5.6 and Sonnet 5.6 are available?"; then
+    claude update </dev/tty || true
+    hash -r
+  fi
+  if older "$(claude_version)" 2.1.321; then
+    fail "Claude Code $(claude_version) is too old for the bridge, which needs 2.1.321 or later. Update it (claude update, or the way you installed it), then run this again."
+  fi
+fi
 # API key mode, set with setup.py --auth api-key, needs no login.
 if ! grep -qs '"auth": "api_key"' "$RUNTIME/launch.json"; then
   login=$(claude auth status --json 2>/dev/null || true)

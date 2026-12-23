@@ -27,11 +27,11 @@ async function setup(t,options={}){
  const bridged=(body,headers={})=>fetch(b.url+'/v1/responses',{method:'POST',headers:{'X-Claude-Bridge-Key':'fixture-secret',Authorization:'Bearer chatgpt-login','Content-Type':'application/json','thread-id':'fixture',...headers},body:JSON.stringify(body)});
  return {b,dir,logs,keyed,bridged};
 }
-const upgrade=(url,pathname)=>new Promise((resolve,reject)=>{
+const upgrade=(url,pathname,extra='')=>new Promise((resolve,reject)=>{
  const {port}=new URL(url);const socket=net.connect(port,'127.0.0.1');let got='';
  socket.on('data',d=>{got+=d;});socket.on('end',()=>resolve(got));socket.on('error',reject);
  socket.setTimeout(3000,()=>{socket.destroy();reject(new Error(`No answer to the upgrade on ${pathname}: ${got}`));});
- socket.write(`GET ${pathname} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`);
+ socket.write(`GET ${pathname} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n${extra}\r\n`);
 });
 
 test('the path key is derived from the bridge token and only opens the v1 routes',()=>{
@@ -64,10 +64,20 @@ test('the app provider reaches Claude with the key in the path, and a wrong key 
 });
 
 test('a WebSocket upgrade on the key route gets 426, so the app streams over HTTP',async t=>{
- const {b}=await setup(t);
+ const {b,logs}=await setup(t);
  for(const route of [`/k/${KEY}/v1/responses`,'/k/wrong/v1/responses'])
   assert.match(await upgrade(b.url,route),/^HTTP\/1\.1 426 /);
  assert.match(await upgrade(b.url,'/v1/responses'),/^HTTP\/1\.1 404 /);
+ assert.match(await upgrade(b.url,`/k/${KEY}/v1/responses?x=1`,'thread-id: thread-7\r\nx-codex-parent-thread-id: parent-1\r\nUser-Agent: fixture-app/1.0\r\nAuthorization: Bearer chatgpt-login\r\n'),/^HTTP\/1\.1 426 /);
+ // Each refusal is logged with its route, and with the thread when a header names one. The key and the login stay out.
+ const refused=logs.filter(x=>x.event==='websocket_refused');
+ assert.deepEqual(refused.map(x=>[x.provider,x.path]),[['app','/v1/responses'],['app','/v1/responses'],['app','/v1/responses']]);
+ assert.deepEqual({thread:refused[2].thread,subagent:refused[2].subagent,agent:refused[2].agent,headers:refused[2].headers},{thread:'thread-7',subagent:true,agent:'fixture-app/1.0',headers:['thread-id','x-codex-parent-thread-id']});
+ assert.equal(refused[0].thread,undefined);
+ assert.ok(!/VKNBVQ|wrong|chatgpt-login/.test(JSON.stringify(refused)));
+ // The start line names the version that is running.
+ const ready=logs.find(x=>x.event==='bridge_ready');
+ assert.equal(ready.version,JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8')).version);assert.equal(ready.pid,process.pid);
  // The server keeps serving afterwards.
  assert.equal((await fetch(b.url+'/health',{headers:{Authorization:'Bearer fixture-secret'}})).status,200);
 });

@@ -327,22 +327,23 @@ const scenarios={
     check('the answer after the last tool call is complete',final?.phase==='final_answer'&&final.text.length>=600&&final.text.length>=longest&&/::inbox-item\{/.test(final.text),`answer ${final?.text.length} characters, longest commentary ${longest}: "${final?.text.replace(/\s+/g,' ').slice(0,100)}…"`);
   },
   async idle() {
-    // A turn with a tool call over a 25K-token stock list on Opus at xhigh
-    // effort, then the idle timer as it fires 54 minutes later. Claude Code
-    // compacts a fork of the session from the warm cache. A cold return starts
-    // from the summary and still knows the facts; a warm return resumes the
-    // full conversation from the cache. A list of random word pairs was stopped
-    // by the model's safety classifier, so the list is plain stock.
+    // A turn with a tool call over a long garden diary on Opus at xhigh
+    // effort, then the idle timer as it fires 54 minutes later: Claude writes
+    // the app's checkpoint on a fork of the session, from the warm cache. A
+    // cold return asks the app to compact first. Here the app does not, so
+    // the turn starts from the checkpoint and still knows the facts. A warm
+    // return resumes the full conversation from the cache. Lists of random
+    // words or stock numbers were stopped by the model's safety classifier.
     const idir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-live-idle-'));const ilogs=[];
     const ib=await startBridge({stateDir:path.join(idir,'state'),token:'live-secret',port:0,auth,idleCompaction:{minTokens:1000},log:(event,data)=>ilogs.push({event,...data})});
     const ipost=(thread,body)=>fetch(ib.url+'/v1/responses',{method:'POST',body:JSON.stringify(body),headers:{Authorization:'Bearer live-secret','Content-Type':'application/json','thread-id':thread}});
     const isettle=async()=>{for(let i=0;i<400&&[...ib.sessions.values()].some(s=>s.child);i++)await new Promise(r=>setTimeout(r,50));};
     const first={...base('claude-opus',runJob),instructions:'You are a careful engineer. Keep answers short.',reasoning:{effort:'xhigh'}};
-    const parts=['M3 hex bolt','M4 washer','M5 nut','6 mm dowel pin','608 bearing','M2 screw','spring pin','pop rivet','cable tie','O-ring 20 mm'];
-    let seed=7;const rand=n=>{seed=(seed*1103515245+12345)%2147483648;return seed%n;};
-    const inventory=Array.from({length:900},(_,i)=>`SKU-${String(i).padStart(4,'0')}: ${parts[rand(10)]}, quantity ${100+rand(9900)}, bin ${'ABCDEFGH'[rand(8)]}${1+rand(20)}.`);
-    const quantity=/quantity (\d+)/.exec(inventory[234])[1];
-    const ask=`Here is the stock list for the HERON-58 assembly line. SKU-0234 matters most.\n${inventory.join('\n')}\nPlease run the job "build" with run_job, then reply in one line with its result.`;
+    const crops=['tomatoes','green beans','sweet corn','pumpkins','carrots','spinach','strawberries','lettuce','onions','peppers'];
+    const names=['Maria','Tom','Aisha','Peter','Lena','Sam','Grace','Henry'];const weather=['a warm and sunny','a cool and cloudy','a rainy','a windy'];
+    const diary=Array.from({length:700},(_,i)=>`Day ${i+1}. It was ${weather[(i*7+3)%4]} day. ${names[(i*5+1)%8]} looked after the ${crops[(i*3+2)%10]} and picked ${20+(i*37)%300} of them before lunch.`);
+    const quantity=/picked (\d+)/.exec(diary[233])[1];
+    const ask=`Here is the diary of the HERON-58 community garden. Day 234 matters most.\n${diary.join('\n')}\nPlease run the job "build" with run_job, then reply in one line with its result.`;
     async function firstTurn(thread) {
       let input=[user(ask,'u1')];let r=await done(await ipost(thread,{...first,input}));
       const call=r.output.find(x=>x.type==='function_call');
@@ -362,30 +363,32 @@ const scenarios={
       const session=ib.sessions.get(key),mine=ilogs.slice(n).filter(x=>x.session===session.id.slice(0,12));
       return {session,log:mine.find(x=>x.event==='idle_compacted')??mine.find(x=>x.event.startsWith('idle_'))};
     }
-    const notice=output=>output.filter(x=>x.type==='message').find(x=>/^Compacted while idle/.test(x.content[0].text));
     try {
       {
         const thread='live-idle-cold';const {input,usage}=await firstTurn(thread);
         const {session,log}=await compact(thread);
-        check('idle compaction on a fork',log?.event==='idle_compacted'&&!!session.record.idle&&session.record.idle.claudeId!==session.record.claudeId,JSON.stringify(log));
+        check('idle compaction writes a checkpoint and leaves the session as it was',log?.event==='idle_compacted'&&/HERON-58/.test(session.record.idle?.checkpoint??''),JSON.stringify(log));
         check('idle compaction read the conversation from the cache',log?.cache_read>=0.8*(log?.before??Infinity),`read ${log?.cache_read} of ${log?.before} tokens, wrote ${log?.cache_write}, output ${log?.output}, in ${log?.ms} ms`);
         // As if the cache had expired since.
         session.record.idle.at-=60*60000+1;
         const n=ilogs.length;
-        const next=await done(await ipost(thread,{...first,input:[...input,user('What is the assembly line name, what did the build report, and what is the quantity of SKU-0234? One line.','u2')]}));
-        const shown=next.output.filter(x=>x.type==='message');const answer=shown.at(-1)?.content[0].text??'';
-        check('cold return starts with the notice',shown[0]?.phase==='commentary'&&notice(next.output)===shown[0],`"${shown[0]?.content[0].text}"`);
-        check('cold return keeps the facts',/HERON-58/.test(answer)&&/412|ok/i.test(answer)&&answer.includes(quantity),`"${answer}"; SKU-0234 has quantity ${quantity}`);
-        check('cold return reads far less context',next.usage.input_tokens<usage.input_tokens/3,`${next.usage.input_tokens} input tokens against ${usage.input_tokens} for the first turn`);
-        check('cold return resumes the compacted session',ilogs.slice(n).some(x=>x.event==='idle_compaction_used')&&!ilogs.slice(n).some(x=>/history|rebuilt|error/.test(x.event)),ilogs.slice(n).map(x=>x.event).join(' '));
+        const back=[...input,user('What is the name of the garden, what did the build report, and how many were picked on day 234? One line.','u2')];
+        const asked=await done(await ipost(thread,{...first,input:back}));
+        check('cold return asks the app to compact first, and Claude does not start',asked.output.length===1&&asked.output[0].name==='claude_bridge_checkpoint'&&asked.usage.input_tokens>400000&&!ilogs.slice(n).some(x=>x.event==='claude_start'),JSON.stringify(asked.output).slice(0,200));
+        const next=await done(await ipost(thread,{...first,input:[...back,asked.output[0],{type:'function_call_output',call_id:asked.output[0].call_id,output:'unsupported call: claude_bridge_checkpoint'}]}));
+        const answer=next.output.filter(x=>x.type==='message').at(-1)?.content[0].text??'';
+        check('cold return keeps the facts',/HERON-58/.test(answer)&&/412|ok/i.test(answer)&&answer.includes(quantity),`"${answer}"; day 234 has ${quantity}`);
+        const read=ilogs.slice(n).filter(x=>x.event==='api_request').map(x=>x.input+x.cache_read+x.cache_write);
+        check('cold return reads far less context',read.length&&Math.max(...read)<usage.input_tokens/3,`${Math.max(...read)} input tokens against ${usage.input_tokens} for the first turn`);
+        check('cold return starts from the checkpoint',ilogs.slice(n).some(x=>x.event==='claude_start'&&x.from_checkpoint)&&!ilogs.slice(n).some(x=>/history|rebuilt|error/.test(x.event)),ilogs.slice(n).map(x=>x.event).join(', '));
       }
       {
         const thread='live-idle-warm';const {input,usage}=await firstTurn(thread);
         const {session,log}=await compact(thread);const original=session.record.claudeId;
         check('warm: idle compaction read the cache',log?.event==='idle_compacted'&&log.cache_read>=0.8*log.before,`read ${log?.cache_read} of ${log?.before} tokens`);
         const n=ilogs.length;
-        const next=await done(await ipost(thread,{...first,input:[...input,user('What is the assembly line name? One word.','u2')]}));
-        check('warm return resumes the full conversation from the cache',!notice(next.output)&&next.usage.input_tokens_details.cached_tokens>=0.8*usage.input_tokens&&session.record.claudeId===original,`${next.usage.input_tokens_details.cached_tokens} of ${next.usage.input_tokens} input tokens from cache, "${say(next.output)}"`);
+        const next=await done(await ipost(thread,{...first,input:[...input,user('What is the name of the garden? One word.','u2')]}));
+        check('warm return resumes the full conversation from the cache',/HERON-58/.test(say(next.output))&&next.usage.input_tokens_details.cached_tokens>=0.8*usage.input_tokens&&session.record.claudeId===original,`${next.usage.input_tokens_details.cached_tokens} of ${next.usage.input_tokens} input tokens from cache, "${say(next.output)}"`);
         check('warm return drops the summary',ilogs.slice(n).some(x=>x.event==='idle_compaction_discarded'&&x.reason==='cache_warm')&&session.record.idle===undefined,ilogs.slice(n).filter(x=>x.event.startsWith('idle_')).map(x=>x.event+' '+(x.reason??'')).join(', '));
       }
     } finally {

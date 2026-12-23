@@ -12,10 +12,10 @@ test('the shipped catalog offers Fable, Opus, Sonnet and Haiku through Claude Co
  const models=loadModels();
  assert.equal(models.default,'claude-opus');
  assert.deepEqual(models.list.map(m=>[m.slug,m.claude_model,m.display_name,m.default_effort,m.context_window]),[
-  ['claude-fable','fable','Claude Fable 5.2','high',1000000],
-  ['claude-opus','opus','Claude Opus 5.5','medium',1000000],
-  ['claude-sonnet','sonnet','Claude Sonnet 5.5','medium',1000000],
-  ['claude-haiku','haiku','Claude Haiku 5.5','medium',1000000]]);
+  ['claude-fable','fable','Claude Fable 5.2','high',500000],
+  ['claude-opus','opus','Claude Opus 5.6','medium',500000],
+  ['claude-sonnet','sonnet','Claude Sonnet 5.6','medium',500000],
+  ['claude-haiku','haiku','Claude Haiku 5.5','medium',500000]]);
  assert.equal(models.get('claude-fable').family,'fable');
  assert.deepEqual(models.get('claude-fable').efforts,['low','medium','high','xhigh','max']);
  assert.deepEqual(models.get('claude-sonnet').efforts,['low','medium','high','xhigh','max']);
@@ -24,7 +24,7 @@ test('the shipped catalog offers Fable, Opus, Sonnet and Haiku through Claude Co
 });
 test('CLAUDE_BRIDGE_MODELS points the bridge at a custom catalog',t=>{
  const file=path.join(fs.mkdtempSync(path.join(os.tmpdir(),'models-')),'models.json');
- fs.writeFileSync(file,JSON.stringify({models:[entry({slug:'opus-pinned',claude_model:'claude-opus-5-5',display_name:'Claude Opus 5.5'})]}));
+ fs.writeFileSync(file,JSON.stringify({models:[entry({slug:'opus-pinned',claude_model:'claude-opus-5-5',display_name:'Claude Opus 5.6'})]}));
  t.after(()=>fs.rmSync(path.dirname(file),{recursive:true}));
  const models=loadModels(file);
  assert.equal(models.default,'opus-pinned');assert.equal(models.get('opus-pinned').family,null);assert.equal(models.get('opus-pinned').default_effort,'medium');
@@ -39,7 +39,7 @@ test('catalog mistakes are reported instead of guessed',()=>{
  assert.throws(()=>parseModels({default:'other',models:[entry()]}),/Default model other is not in the catalog/);
 });
 test('a request for a model outside the catalog gets the title model only from a desktop helper that asks for a structured answer',()=>{
- const models=loadModels();const haiku=models.get('claude-haiku');
+ const models=loadModels();const haiku=models.get('claude-sonnet');
  const structured={text:{format:{type:'json_schema',schema:{type:'object',properties:{description:{type:'string'}}}}}};
  for(const source of ['thread_title','thread_description','thread_summary','commit_message','pull_request_message','commit_pull_request_message'])assert.equal(helperModelFor(structured,{thread_source:source},models),haiku);
  for(const source of ['user','subagent','guardian_review','memory_consolidation','code_review','automation','ambient_suggestion_safety',undefined])assert.equal(helperModelFor(structured,{thread_source:source},models),null);
@@ -50,16 +50,16 @@ test('a request for a model outside the catalog gets the title model only from a
  assert.equal(helperModelFor(structured,{thread_source:'thread_description'},plain),null);
 });
 test('a chat title request runs on the catalog\'s title model',()=>{
- const models=loadModels();const fable=models.get('claude-fable'),haiku=models.get('claude-haiku');
- assert.equal(models.title,haiku);
+ const models=loadModels();const fable=models.get('claude-fable'),titles=models.get('claude-sonnet');
+ assert.equal(models.title,titles);
  // What desktop 26.1016 asks for: a title of at most 60 characters and a description.
  const schema={$schema:'https://json-schema.org/draft/2020-12/schema',type:'object',properties:{title:{type:'string',minLength:1,maxLength:60},description:{type:'string',minLength:1}},required:['title','description'],additionalProperties:false};
  const title={reasoning:{effort:'low'},text:{format:{type:'json_schema',name:'title',schema}}};
- assert.equal(isTitleRequest(title),true);assert.equal(runModelFor(title,fable,models),haiku);
- assert.equal(runModelFor(title,haiku,models),haiku);
+ assert.equal(isTitleRequest(title),true);assert.equal(runModelFor(title,fable,models),titles);
+ assert.equal(runModelFor(title,titles,models),titles);
  // Its other form: a title of at most 36 characters, alone.
  const alone={reasoning:{effort:'low'},text:{format:{type:'json_schema',name:'title',schema:{type:'object',properties:{title:{type:'string'}},required:['title'],additionalProperties:false}}}};
- assert.equal(isTitleRequest(alone),true);assert.equal(runModelFor(alone,fable,models),haiku);
+ assert.equal(isTitleRequest(alone),true);assert.equal(runModelFor(alone,fable,models),titles);
  // Any other request keeps the model the desktop asked for.
  const other=properties=>({text:{format:{type:'json_schema',schema:{type:'object',properties}}}});
  for(const body of [{},{text:{format:{type:'json_object'}}},other({description:{type:'string'}}),other({title:{type:'string'},description:{type:'string'},tags:{type:'array'}}),other({suggestions:{type:'array'}})]) {
@@ -97,8 +97,8 @@ test('an alias entry is named after the version Claude Code started; a pinned en
  const pinned=parseModels({models:[entry({claude_model:'claude-opus-5-5',display_name:'My Opus'})]}).get('m');
  assert.equal(labelFor(pinned,'claude-opus-5-5'),'My Opus');
  const models=loadModels();
- assert.deepEqual(labeled(models,new Map([['claude-opus','claude-opus-5-6']])).list.map(m=>m.display_name),['Claude Fable 5.2','Claude Opus 5.6','Claude Sonnet 5.5','Claude Haiku 5.5']);
- assert.equal(models.get('claude-opus').display_name,'Claude Opus 5.5');
+ assert.deepEqual(labeled(models,new Map([['claude-opus','claude-opus-5-6']])).list.map(m=>m.display_name),['Claude Fable 5.2','Claude Opus 5.6','Claude Sonnet 5.6','Claude Haiku 5.5']);
+ assert.equal(models.get('claude-opus').display_name,'Claude Opus 5.6');
 });
 test('effort defaults per model, and models without effort take none',()=>{
  const models=loadModels();
@@ -108,7 +108,7 @@ test('effort defaults per model, and models without effort take none',()=>{
  assert.equal(effortFor(models.get('claude-haiku')),'medium');
  const fixed=parseModels({models:[entry({slug:'haiku-4-5',claude_model:'claude-haiku-4-5-20251001',display_name:'Claude Haiku 4.5',efforts:[]})]}).get('haiku-4-5');
  assert.equal(effortFor(fixed,'high'),null);assert.equal(effortFor(fixed),null);
- assert.throws(()=>effortFor(models.get('claude-opus'),'ultra'),e=>e.statusCode===400&&/Claude Opus 5\.5 does not support ultra effort\. Choose one of: low, medium, high, xhigh, max\./.test(e.message));
+ assert.throws(()=>effortFor(models.get('claude-opus'),'ultra'),e=>e.statusCode===400&&/Claude Opus 5\.6 does not support ultra effort\. Choose one of: low, medium, high, xhigh, max\./.test(e.message));
 });
 
 test('the bridge and the Python setup build the same catalog entries and names',async()=>{
@@ -120,7 +120,7 @@ test('the bridge and the Python setup build the same catalog entries and names',
  const python=JSON.parse(execFileSync('python3',['-c',script,JSON.stringify(template),JSON.stringify(started)],{cwd:new URL('..',import.meta.url),encoding:'utf8'}));
  const node=catalogEntries(template,labeled(loadModels(),new Map(Object.entries(started))));
  assert.deepEqual(node,python);
- assert.deepEqual(node.map(m=>m.display_name),['Claude Fable 5.5','Claude Opus 5.5','Claude Sonnet 5.5','Claude Haiku 5']);
+ assert.deepEqual(node.map(m=>m.display_name),['Claude Fable 5.5','Claude Opus 5.6','Claude Sonnet 5.6','Claude Haiku 5']);
  assert.match(node[0].model_messages.instructions_template,/^You are Claude Fable 5\.5, running as the main assistant/);
 });
 

@@ -2,14 +2,14 @@
 
 **Claude in the ChatGPT desktop app's model picker, right next to GPT.** For macOS.
 
-![Illustrated walkthrough, redrawn from the app: choosing Claude Fable 5.1 in the model picker, Claude running the tests and reading a page in the in-app browser, and a message sent while it works](docs/demo.gif)
+![Recording of the ChatGPT desktop app: choosing Claude Opus 5.6 in the model picker, Claude fixing a failing test, answering a message sent while it works and checking the page in the in-app browser, then GPT-6 Sol answering in the same chat](docs/demo.gif)
 
 - **Pick Claude Fable, Opus, Sonnet or Haiku** in any chat.
 - **Claude uses the app's own tools:** the in-app browser, computer control, terminal, file edits and plugins.
 - **Switch between Claude and GPT** in the same chat.
 - **Runs on your own Claude Code login.** GPT keeps its own login and features; its requests pass through the bridge on your Mac.
 
-Full 50-second illustrated demo: [docs/demo.mp4](docs/demo.mp4)
+The full recording, 58 seconds: [docs/demo.mp4](docs/demo.mp4)
 
 > Unofficial. Not affiliated with Anthropic or OpenAI. Usage counts against your Claude plan, like any Claude Code session ([Anthropic's notes](https://code.claude.com/docs/en/legal-and-compliance)).
 
@@ -19,7 +19,7 @@ Full 50-second illustrated demo: [docs/demo.mp4](docs/demo.mp4)
 
 - a Mac
 - the [ChatGPT desktop app](https://chatgpt.com/download), opened once and signed in
-- [Claude Code](https://code.claude.com/docs/en/setup), signed in (run `claude` once)
+- [Claude Code](https://code.claude.com/docs/en/setup) 2.1.321 or later, signed in (run `claude` once). Opus 5.6 and Sonnet 5.6 need 2.1.354, and the installer offers to update it
 
 **Run**
 
@@ -38,7 +38,7 @@ curl -fsSL \
 <details>
 <summary>What the installer does</summary>
 
-1. Checks for Node.js 24 or later (and offers to install or upgrade it with Homebrew) and for your Claude Code sign-in.
+1. Checks for Node.js 24 or later (and offers to install or upgrade it with Homebrew) and for Claude Code, its version and your sign-in.
 2. Downloads this repository to `~/Library/Application Support/Claude for ChatGPT Desktop/source`.
 3. Installs a small background service that listens only on 127.0.0.1.
 4. Backs up your ChatGPT settings and adds one setting, `openai_base_url`.
@@ -74,6 +74,8 @@ The separate window (`--window`) has its own ChatGPT profile, so it can have its
 
 To open the window later, double-click **Open ChatGPT with Claude.command** in the downloaded folder, or run `python3 scripts/launch.py`. Sign into ChatGPT once in that window.
 
+ChatGPT's updater closes every ChatGPT window and reopens only the normal one. The service notices this and opens the Claude window again. A window you close yourself stays closed. `{"reopenWindow": false}` in `settings.json` in the runtime folder turns this off.
+
 </details>
 
 ## Features
@@ -81,7 +83,8 @@ To open the window later, double-click **Open ChatGPT with Claude.command** in t
 **Works like GPT does in the app**
 
 - The in-app browser, computer control, terminal, file edits, plugins and connectors, with the app's approvals and tool cards.
-- Images, edits, regenerate, helper agents, review mode, chat titles and inline visuals.
+- Attached images, edits, regenerate, helper agents, review mode, chat titles, suggested messages and inline visuals.
+- Image generation with the app's own image tool, on your ChatGPT sign-in.
 - Chats you drag in or @-mention, messages between threads, goals and automations.
 - Web search with your ChatGPT sign-in, shown in the chat like GPT's searches, with linked sources.
 - Message Claude while it works, even mid-reply. It answers you before its next step and carries on.
@@ -91,33 +94,34 @@ To open the window later, double-click **Open ChatGPT with Claude.command** in t
 **Switch models freely**
 
 - Claude and GPT in the same chat. Claude sees what GPT did, and GPT can read Claude's summaries.
-- Each Claude entry carries the version Claude Code runs, such as Claude Opus 5.5.
+- Each Claude entry carries the version Claude Code runs, such as Claude Opus 5.6.
 - GPT keeps its own login, connection and compaction.
 
 **Fast and cheap on long chats**
 
 - One Claude Code session per chat, resumed each turn and kept running through its tool calls. In daily use, 97 to 98% of input tokens came from the prompt cache.
 - Compaction reuses the cache, even when it fires in the middle of a turn.
-- A chat of 200K tokens or more that sits idle is compacted while its cache is still warm, as Claude Code does. A message after the cache expires starts from the summary and does not write the whole chat to the cache again.
+- A chat of 200K tokens or more that sits idle is summarized while its cache is still warm. When you come back after the cache expired, the app shows its usual compaction line first and Claude starts from the summary, so the whole chat is not written to the cache again.
+- When the app asks Claude for a small background job, such as a chat title or a suggested message, it runs on Sonnet, whatever Claude model the chat uses.
 - Chats full of screenshots stay under the request size limit, and a tool call the app never answers can't hold a session forever.
 
 **Tested**
 
-- 300 automated tests, including property tests that run every `config.toml` editor on thousands of generated files, plus live checks with real Claude Code, real OpenAI and the app's own runtime. The measurements behind each choice are in [VERIFICATION.md](VERIFICATION.md).
+- 381 automated tests, including property tests that run every `config.toml` editor on thousands of generated files. Live checks run real Claude Code, real GPT and the app's own runtime together, and version 0.3.35 was also driven in the real app window. The measurements behind each choice are in [VERIFICATION.md](VERIFICATION.md).
 
 ## Limits
 
-- **macOS only.** Tested with ChatGPT 26.1027.61615 (Codex runtime 0.166.0-alpha.5.1), Claude Code 2.1.321 and Node.js 24.21. A later app or Claude Code release can need an update here.
-- **Local tasks only.** Cloud tasks, image generation and other OpenAI-hosted features stay with GPT. Voice conversations run on OpenAI's voice model, which hands tasks to the selected Claude model. Other tools that run on OpenAI's servers are left out of Claude's tools.
+- **macOS only.** Tested with ChatGPT 26.1215.61830 (Codex runtime 0.179.0), Claude Code 2.1.354 and Node.js 24.21. A later app or Claude Code release can need an update here.
+- **Local tasks only.** Cloud tasks and other OpenAI-hosted features stay with GPT. Voice conversations run on OpenAI's voice model, which hands tasks to the selected Claude model. Other tools that run on OpenAI's servers are left out of Claude's tools.
 - **GPT goes through the bridge in picker mode.** If the service stops, GPT requests fail until macOS restarts it or you uninstall. The setting is in the shared `~/.codex/config.toml`, so the Codex CLI and IDE extension also go through the bridge. The uninstall command works even when the service or its folder is gone. Picker mode needs a ChatGPT sign-in, doesn't use proxy settings, and isn't meant for ChatGPT workspaces with data-residency routing.
 - **GPT's summaries are encrypted for GPT.** If a chat that GPT compacted switches to Claude, Claude gets the messages after the summary and a note that it's unavailable.
 - **Helper agents** whose model family differs from their parent's are untested.
 - **Some request options are refused** with an error instead of being ignored: forced tool choice, output-token caps and non-JSON text formats.
-- **Long chats use your plan quickly.** Each Claude entry has a 1M-token context and compacts at 800k tokens, and every tool step sends the whole context, mostly from the prompt cache. The cache figures above come from subscription use, where Claude Code caches prompts for an hour. To compact sooner, set a smaller `context_window` in a models file (see Models under Configuration).
+- **Long chats use your plan quickly.** A chat compacts at 400K tokens, as in Claude Code, and every tool step sends the whole context, mostly from the prompt cache. The cache figures above come from subscription use, where Claude Code caches prompts for an hour. The models take up to 1M tokens. To compact later or sooner, set `context_window` in a models file (see Models under Configuration).
 - **Claude Code's own setup is not used.** The bridge gives Claude the app's tools and prompt instead of Claude Code's, ignores Claude Code's settings files, and clears `ANTHROPIC_*` variables, so Bedrock, Vertex, `apiKeyHelper` and custom endpoint setups don't apply.
 - **Messages arrive as written.** Every message the bridge sends to Claude Code is marked `client_composed`. Claude Code then does not read a file named by an `@/path` in the text, and does not run text that starts with `/` as a command.
 - **The full tool set for Claude.** Each Claude entry in the app's model list is a copy of one of the app's own GPT entries, which sets what the engine offers the model: the multi-agent version, `clock.sleep`, the async question card and the base prompt. The bridge copies the entry that turns on the most, not the first in the list.
-- **No silent model switches.** When a model's safety classifier flags a message, Claude Code would run it again on an older model, such as Opus 4.8 for Opus 5.5. The bridge turns that retry off. The turn ends with a note that names the model and tells you to switch the chat to Haiku or rephrase the message. If Claude Code still answers on another model, the bridge stops the turn and says why.
+- **No silent model switches.** When a model's safety classifier flags a message, Claude Code would run it again on an older model, such as Opus 4.8 for Opus 5.6. The bridge turns that retry off. The turn ends with a note that names the model and tells you to switch the chat to Haiku or rephrase the message. If Claude Code still answers on another model, the bridge stops the turn and says why.
 - **Long browser runs** drop older screenshots from Claude's context in batches (the app keeps them), so Claude takes a fresh screenshot when it needs one.
 
 ## How it works
@@ -147,17 +151,17 @@ flowchart LR
 
 ## Compared with similar projects
 
-Checked October 14, 2026. Stars are GitHub stars on that date.
+How each project works was checked October 14, 2026. Stars are GitHub stars on December 22, 2026.
 
 | Project | How Claude runs | Claude uses the app's browser and computer control | Notes |
 |---|---|---|---|
 | This project | Bridge on the app's model API; `claude -p` per turn, kept running through its tool calls and resumed between turns; the app's tools over MCP | Yes | Built only for the ChatGPT desktop app. Claude next to GPT in the normal picker with GPT traffic relayed to OpenAI, or a separate window |
-| [yetone/magpie](https://github.com/yetone/magpie) (12.7k stars) | Model gateway for many agents and providers; Claude plan requests run the local `claude` with the client's tools over MCP | Not documented for the desktop app | Adds its models next to GPT in the Codex picker through `openai_base_url`. A menu bar app that also routes Claude Code, Gemini CLI, OpenCode and other agents to any provider |
-| [gkorepanov/ccodex](https://github.com/gkorepanov/ccodex) (33 stars) | Claude Agent SDK behind its own `codex app-server` gateway | No; Claude uses Claude Code's own tools | Released almost daily. Claude next to GPT in the picker, model switching mid-chat, plan mode, `/goal`, side chats, sub-agents, the phone app, SSH servers and Linux |
-| [EthanSK/claude-in-codex](https://github.com/EthanSK/claude-in-codex) (0 stars) | `claude -p` per message with `--resume`; the app's tools over MCP | Computer use tested through Codex CLI; its README says the in-app browser wasn't tested | Installed from a clone |
+| [yetone/magpie](https://github.com/yetone/magpie) (51.3k stars) | Model gateway for many agents and providers; Claude plan requests run the local `claude` with the client's tools over MCP | Not documented for the desktop app | Adds its models next to GPT in the Codex picker through `openai_base_url`. A menu bar app that also routes Claude Code, Gemini CLI, OpenCode and other agents to any provider |
+| [gkorepanov/ccodex](https://github.com/gkorepanov/ccodex) (41 stars) | Claude Agent SDK behind its own `codex app-server` gateway | No; Claude uses Claude Code's own tools | Claude next to GPT in the picker, model switching mid-chat, plan mode, `/goal`, side chats, sub-agents, the phone app, SSH servers and Linux |
+| [EthanSK/claude-in-codex](https://github.com/EthanSK/claude-in-codex) (2 stars) | `claude -p` per message with `--resume`; the app's tools over MCP | Computer use tested through Codex CLI; its README says the in-app browser wasn't tested | Installed from a clone |
 | [Reidond/codex-claude-models-plugin](https://github.com/Reidond/codex-claude-models-plugin) (3 stars) | Claude Agent SDK as a model provider | Not documented | No images or compaction for Claude; no updates since September 14 |
-| [wbopan/claude-in-codex](https://github.com/wbopan/claude-in-codex) (0 stars) | Menu bar app that hooks the app's internals through the Node inspector | Not documented | Notarized DMG; app version 26.924 disabled the hook |
-| [lidge-jun/opencodex](https://github.com/lidge-jun/opencodex) (17.4k stars), [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) (55.2k stars) | General model proxies | Only through raw OAuth tokens or an API key | With raw Claude OAuth tokens: Anthropic blocked third-party use on January 9, 2026 and has billed it as extra usage since April 4, 2026. Their `claude` CLI mode is stateless and has no tools |
+| [wbopan/claude-in-codex](https://github.com/wbopan/claude-in-codex) (1 star) | Menu bar app that hooks the app's internals through the Node inspector | Not documented | Notarized DMG; app version 26.924 disabled the hook |
+| [lidge-jun/opencodex](https://github.com/lidge-jun/opencodex) (19.2k stars), [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) (61.1k stars) | General model proxies | Only through raw OAuth tokens or an API key | With raw Claude OAuth tokens: Anthropic blocked third-party use on January 9, 2026 and has billed it as extra usage since April 4, 2026. Their `claude` CLI mode is stateless and has no tools |
 
 
 ## FAQ
@@ -215,17 +219,19 @@ Reopen ChatGPT after either change.
 [claude-models.json](claude-models.json) lists the picker entries.
 
 - Each `claude_model` is passed to `claude --model`.
-- The aliases `fable`, `opus`, `sonnet` and `haiku` follow Claude Code to new releases. With Claude Code 2.1.321, on November 9, 2026, they started `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`. Earlier Claude Code releases start Fable 5.1 for `fable`.
-- An alias entry is named after the version Claude Code last started for it, so Claude Fable 5.1 becomes Claude Fable 5.2 after the first chat on the new release.
+- The aliases `fable`, `opus`, `sonnet` and `haiku` follow Claude Code to new releases. With Claude Code 2.1.354, on December 22, 2026, they started `claude-fable-5-2`, `claude-opus-5-6`, `claude-sonnet-5-6` and `claude-haiku-5-5`. Earlier Claude Code releases start Opus 5.5 and Sonnet 5.5.
+- An alias entry is named after the version Claude Code last started for it, so Claude Opus 5.5 becomes Claude Opus 5.6 after the first chat on the new release. Updating Claude Code is enough, and the bridge does not need a restart.
 - A chat keeps the model name it started with in its first prompt line, after a switch to another Claude model or a new release. The bridge writes the name of the model that runs into that line.
 - The bridge checks the model Claude Code actually starts. An alias accepts any version of its family; a full model id must match exactly.
-- `title_model` names the entry that writes chat titles, Haiku by default. In the separate window, the app asks the first model in the picker for each new chat's title, and the bridge runs that request on this entry. Remove the line to run titles on the model the app asks for. A title request runs with no tools. One that gets no reply within 12 seconds of its start is started again once, because the app gives up on a title after 30 seconds. The app's other small helpers, which describe a chat or write a commit message, name an OpenAI model. A helper that forks a chat sends that name to the bridge, and the bridge runs it on this entry too. Any other request for a model outside the list is refused.
+- `context_window` sets when the app compacts a chat, at 80% of it. The shipped 500000 compacts at 400K tokens. Set 1000000 for 800K.
+- `title_model` names the entry that writes chat titles, Sonnet by default. In the separate window, the app asks the first model in the picker for each new chat's title, and the bridge runs that request on this entry. Remove the line to run titles on the model the app asks for. A title request runs with no tools. One that gets no reply within 12 seconds of its start is started again once, because the app gives up on a title after 30 seconds. The app's other small helpers, which describe a chat or write a commit message, name an OpenAI model. A helper that forks a chat sends that name to the bridge, and the bridge runs it on this entry too. Any other request for a model outside the list is refused.
+- `prediction_model` names the entry that suggests your next message in the message box, from the recent messages only and at low effort. It also finds the suggestions on the app's home screen, which the separate window would otherwise ask of Fable. Sonnet by default, and without the line `title_model` does it.
 
 To pin a version or add a model, copy the file, edit it, and pass it to setup:
 
 ```json
-{"slug": "claude-opus-5-5", "claude_model": "claude-opus-5-5", "display_name": "Claude Opus 5.5",
- "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "medium", "context_window": 1000000}
+{"slug": "claude-opus-5-6", "claude_model": "claude-opus-5-6", "display_name": "Claude Opus 5.6",
+ "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "medium", "context_window": 500000}
 ```
 
 ```sh
@@ -274,6 +280,16 @@ python3 scripts/install.py
 </details>
 
 <details>
+<summary>Image generation</summary>
+
+Claude makes and edits images with the app's own image tool, where the app offers it. The request goes to OpenAI with your ChatGPT sign-in and counts toward your ChatGPT image limit.
+
+- In the picker, the bridge relays it to OpenAI like the app's other requests.
+- In the separate window, the bridge sends it to `https://chatgpt.com/backend-api/codex/images` with that window's own ChatGPT sign-in, with redirects refused. The sign-in never reaches Claude, and the log holds only the status, size and image model.
+
+</details>
+
+<details>
 <summary>Other options</summary>
 
 | Option | Default | Effect |
@@ -301,7 +317,7 @@ Everything lives in `~/Library/Application Support/Claude for ChatGPT Desktop/`:
 | `sessions/` | Native session records, system prompts and an encrypted retry cache that expires after 24 hours |
 | `logs/` | Request, model, tool-name and lifecycle metadata, and service errors. An install starts a new log once it passes 20 MB |
 | `launch.json`, `token`, `gateway-key` | Settings from setup, and the local keys between the app and the bridge |
-| `settings.json` | Optional, not written by setup: `idleCompaction` and `idleCompactMinTokens` |
+| `settings.json` | Optional, not written by setup: `idleCompaction`, `idleCompactMinTokens` and `reopenWindow` |
 | `picker.json`, `backups/` | Picker mode's record of what it changed, and the backups it restores |
 
 Claude Code keeps its own transcripts of these chats in `~/.claude/projects/`, in the folder whose name ends in `Claude-for-ChatGPT-Desktop-sessions-empty-workspace`. Uninstalling, even with `--delete-data`, leaves them.
@@ -339,7 +355,9 @@ A chat where Claude answered may not continue on GPT once the bridge is removed,
 - **Prompts.** The app's base prompt is written for Codex. The bridge renames its identity lines for the selected Claude model and tells Claude to ignore Claude Code's own working-directory note. Developer messages before the conversation become the system prompt. Notes the app adds later, such as the date, the open page or an interrupted turn, reach Claude where they occur, so a note does not restart a tool cycle or invalidate the prompt cache.
 - **Patches and host habits.** GPT's `apply_patch` output is constrained by a grammar that MCP cannot carry, so the bridge adds a written patch format guide, plus notes on escaping inside JavaScript and on the shared output budget of an `exec` cell. It also passes on host habits found by benchmarking: render PDFs to images in a temporary folder, keep long jobs in the foreground, and avoid `rm -rf`, which the app refuses. When the app offers its automation tool, it adds how to write a one-time timer that the app's scheduler runs once, at the local time. The app folds Claude's progress notes when a turn ends, so the bridge tells Claude to make closing tool calls, such as a memory update, before an answer that is complete on its own.
 - **Sessions.** Between user turns Claude Code resumes the saved session. Before resuming, the bridge checks the app's transcript against what the session saw. Edits, undo, regeneration and unexpected failures rebuild from the app's transcript. A turn stopped by the user, cut off by a bridge restart, ended by an API error such as an overload or a usage limit, or cut off when Claude Code exits while the app runs a tool resumes its native session; a Stop before Claude Code has started waits for it to start, so the message is recorded once. When the user edits or withdraws a stopped message whose turn sent no tool call, Claude Code resumes at the end of the last completed turn and drops the stopped one. While Claude thinks or writes a long tool call, the bridge sends a no-op event every 10 seconds so the app's stall timer does not fire.
-- **Idle compaction.** Like Claude Code 2.1.299 and later, the bridge compacts a chat of 200K tokens or more after 54 minutes idle, which is 90% of the one-hour prompt cache lifetime. Claude Code does this inside a running process, and the bridge starts Claude Code for each turn, so the bridge's own timer does it between turns. It forks the chat's native session with the session's prompt, tools, model and effort, and runs Claude Code's `/compact` in the fork while the cache is still warm. An alias such as `opus` is pinned to the exact model the session ran, so the fork reads that model's cache. The session itself does not change. If the next message arrives after the cache has expired, the turn resumes the compacted fork and starts with the line "Compacted while idle: Claude now works from a summary of the earlier turns (…), written before the prompt cache expired." If the cache is still warm, the turn resumes the full conversation and the bridge drops the summary. A turn on another Claude model cannot read that cache, so it starts from the summary even then. A compaction by the app after the cache has expired also forks the summary. A new message during an idle compaction stops it. The timer skips helper agents' chats, chats that moved to a new context, turns with structured output and stopped turns. It also skips a turn when it fires more than 56 minutes after the turn's last request, as after the Mac slept. `{"idleCompaction": false}` in `settings.json` in the runtime folder turns it off, and `"idleCompactMinTokens"` sets the threshold, at least 100K. Both apply when the service next starts.
+- **Idle compaction.** The bridge summarizes a chat of 200K tokens or more after 54 minutes idle, which is 90% of the one-hour prompt cache lifetime. Claude Code has the same feature inside a running process, and the bridge starts Claude Code for each turn, so the bridge's own timer does it between turns. It forks the chat's native session with the session's prompt, tools, model and effort, and asks for the same checkpoint the app's compaction uses, while the cache is still warm. An alias such as `opus` is pinned to the exact model the session ran, so the fork reads that model's cache. The session itself does not change. If the next message arrives after the cache has expired, the bridge first has the app compact the chat. The app shows its usual compaction line, the saved checkpoint answers it at once with no model call, and the turn starts from there. If the cache is still warm, the turn resumes the full conversation and the bridge drops the checkpoint. A turn on another Claude model cannot read that cache, so it starts from the checkpoint even then. A new message during an idle compaction stops it. A turn that was stopped or ended with an error is covered too. The timer skips helper agents' chats, chats that moved to a new context and turns with structured output, and it waits for a used-up plan limit when that resets while the cache is still warm. It also skips a turn when it fires more than 56 minutes after the turn's last request, as after the Mac slept. `{"idleCompaction": false}` in `settings.json` in the runtime folder turns it off, and `"idleCompactMinTokens"` sets the threshold, at least 100K. Both apply when the service next starts.
+- **Compaction belongs to the app.** Claude Code compacts a long session by itself, by default near 400K tokens and in the middle of a turn, without the app knowing. The bridge turns that off, so the app decides when to compact and shows it.
+- **Lost transcripts.** When Claude Code's own transcript of a chat is gone, for example after its 30-day cleanup, the bridge rebuilds the session from the app's transcript in the same turn. A long chat is compacted first.
 - **Model switching.** Switching Claude models between turns resumes the same native session on the new model; that first request cannot reuse the previous model's cache. If GPT answered in between, its messages and tool activity are passed to the resumed session as history. A compaction keeps the model the session ran on, so its cache still applies.
 - **WebSocket relay.** The bridge connects to OpenAI during the app's handshake, so the headers the app reads from it (turn routing, server model) arrive unchanged, then routes each `response.create` by model. For Claude it rebuilds the full input from the increments the app sends after the first request, answers prewarm requests without inference, and treats `response.interrupt` as a Stop. OpenAI closes connections that sit idle, as this one does while Claude answers; the app's side then stays open for Claude, and a GPT request on it makes the app reconnect. A Claude compaction summary is a sealed item only the bridge can open, so it is turned back into text before a GPT request leaves for OpenAI.
 
@@ -348,9 +366,10 @@ A chat where Claude answered may not continue on GPT once the bridge is removed,
 ## Development
 
 ```sh
-npm test               # 300 tests with stand-ins for Claude Code and OpenAI
+npm test               # 381 tests with stand-ins for Claude Code and OpenAI
 node e2e/live.mjs      # 33 short checks with real Claude Code
 node e2e/app-runtime.mjs   # the app's own runtime against this bridge, with a placeholder login
+node e2e/picker-live.mjs --use-my-chatgpt-login   # picker mode with real GPT and Claude in one chat, on your own plans
 ```
 
 ## License

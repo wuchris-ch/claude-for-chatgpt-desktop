@@ -5,12 +5,14 @@ import path from 'node:path';
 import {timingSafeEqual, createHmac} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {zstdDecompressSync, gunzipSync, inflateSync} from 'node:zlib';
-import {Session, idleEligible} from './session.mjs';
+import {Session, idleEligible, planBlockedUntil} from './session.mjs';
 import {createSearchHandler, pickerSearch} from './search.mjs';
+import {createImageHandler, IMAGE_ROUTES} from './images.mjs';
 import {createGateway, gatewayPath, BRIDGE_CHECKPOINT, GATEWAY_UPSTREAM} from './gateway.mjs';
-import {digest, openCheckpoint, sealCheckpoint, checkpointText, validateRequestOptions, runModelFor, helperModelFor, isTitleRequest, outputSchema, ResponseStream} from './protocol.mjs';
+import {digest, openCheckpoint, sealCheckpoint, checkpointText, validateRequestOptions, runModelFor, helperModelFor, isTitleRequest, outputSchema, ResponseStream, PREDICTION_SOURCE, SUGGESTIONS_SOURCE, predictionInput, isCheckpointCall} from './protocol.mjs';
 import {loadModels, effortFor, labelFor} from './models.mjs';
 import {parseJson, MAX_REQUEST_BYTES} from './large-json.mjs';
+import {windowWatcher, runLauncher, WINDOW_POLL_MS} from './window.mjs';
 const VERSION=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
 const TOO_LARGE='This chat is over 1 GiB with its images, more than the bridge reads. Continue in a new chat.';
 const tooLarge=error=>error.code==='ERR_BUFFER_TOO_LARGE'||error instanceof RangeError?Object.assign(new Error(TOO_LARGE),{statusCode:413}):error;
@@ -75,10 +77,13 @@ export async function evictIdleSessions(bridge,now=Date.now()) {
 // tokens to it again. Subagent threads and threads that moved on to a new
 // context are never compacted: 257 of 397 such idle sessions were one of those.
 export const IDLE_COMPACTION={minTokens:200000,afterMs:3240000,lateMs:3360000,maxJobs:2};
+// seenAt: when the turn ended. A stopped turn can end after its last request
+// to the API, once the desktop has sent it more.
+const candidateOf=record=>({thread:record.thread,cacheAt:record.cacheAt,seenAt:record.inflight&&record.stop?.at||record.cacheAt,model:record.model});
 export function idleScheduler(bridge,options={}) {
   const idle={...IDLE_COMPACTION,...options,candidates:new Map(),threadSeen:new Map(),jobs:new Set()};
   idle.note=session=>{
-    if(idleEligible(session.record,idle.minTokens))idle.candidates.set(session.key,{thread:session.record.thread,cacheAt:session.record.cacheAt});
+    if(idleEligible(session.record,idle.minTokens))idle.candidates.set(session.key,candidateOf(session.record));
     else idle.candidates.delete(session.key);
   };
   // Candidates survive a restart in the session records. A thread whose newest
@@ -93,7 +98,7 @@ export function idleScheduler(bridge,options={}) {
     }
     for(const {record} of records) {
       if(!record.key||!idleEligible(record,idle.minTokens))continue;
-      if(!records.some(other=>other.record.thread===record.thread&&other.record.key!==record.key&&other.mtime>record.cacheAt))idle.candidates.set(record.key,{thread:record.thread,cacheAt:record.cacheAt});
+      if(!records.some(other=>other.record.thread===record.thread&&other.record.key!==record.key&&other.mtime>candidateOf(record).seenAt))idle.candidates.set(record.key,candidateOf(record));
     }
   };
   return idle;
@@ -103,13 +108,18 @@ export async function idleCompactions(bridge,now=Date.now()) {
   if(!idle?.minTokens)return;
   for(const [key,candidate] of idle.candidates) {
     if(now<candidate.cacheAt+idle.afterMs)continue;
+    // A plan limit that resets while the cache is still warm: the compaction
+    // waits for the reset. One that resets later is skipped below.
+    const model=bridge.auth?.mode!=='api_key'&&bridge.models.get(candidate.model);
+    const blocked=model?planBlockedUntil(bridge,model):0;
+    if(blocked>now&&blocked<=candidate.cacheAt+idle.lateMs)continue;
     if(idle.jobs.size>=idle.maxJobs)break;
     idle.candidates.delete(key);
     const skip=reason=>bridge.log('idle_compaction_skipped',{session:digest(key).slice(0,12),reason});
     // The Mac slept or the bridge was down past the point where a compaction
     // would still find the cache warm.
     if(now-candidate.cacheAt>idle.lateMs){skip('lapsed');continue;}
-    if((idle.threadSeen.get(candidate.thread)??0)>candidate.cacheAt){skip('thread_moved_on');continue;}
+    if((idle.threadSeen.get(candidate.thread)??0)>(candidate.seenAt??candidate.cacheAt)){skip('thread_moved_on');continue;}
     let session=bridge.sessions.get(key);
     if(!session){session=new Session(bridge,key);bridge.sessions.set(key,session);}
     const job=session.idleCompact(candidate).catch(error=>session.log('idle_compaction_failed',{message:error.message})).finally(()=>idle.jobs.delete(job));
@@ -120,13 +130,15 @@ export async function idleCompactions(bridge,now=Date.now()) {
 }
 
 // The runtime's optional settings.json: {"idleCompaction": false} turns idle
-// compaction off, as in Claude Code, and "idleCompactMinTokens" moves its
-// threshold, to no less than 100K. The bridge reads it at start.
-export function idleSettings(file) {
-  let settings;
-  try{settings=JSON.parse(fs.readFileSync(file,'utf8'));}
+// compaction off, as in Claude Code, "idleCompactMinTokens" moves its
+// threshold, to no less than 100K, and {"reopenWindow": false} leaves the
+// separate window closed after an app update. The bridge reads it at start.
+export function readSettings(file) {
+  try{const settings=JSON.parse(fs.readFileSync(file,'utf8'));return settings&&typeof settings==='object'?settings:{};}
   catch(error){if(error.code!=='ENOENT')process.stderr.write(`settings.json ignored: ${error.message}\n`);return {};}
-  if(!settings||typeof settings!=='object')return {};
+}
+export function idleSettings(file) {
+  const settings=readSettings(file);
   return settings.idleCompaction===false?{minTokens:0}:Number.isFinite(settings.idleCompactMinTokens)?{minTokens:Math.max(100000,settings.idleCompactMinTokens)}:{};
 }
 
@@ -149,7 +161,7 @@ export function pruneToolSets(directory,now=Date.now()) {
 // reads Claude Code's credentials.
 // gatewayKey turns on picker mode, where the app's own OpenAI provider is
 // pointed at /g/<gatewayKey>/backend-api/codex (see gateway.mjs).
-export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,models=loadModels(),auth={mode:'claude_login'},webSearch=false,gatewayKey=null,gatewayUpstream=GATEWAY_UPSTREAM,log=()=>{},searchUpstream,searchTimeoutMs,sleepGraceMs=300000,toolWaitMs=7200000,exitGraceMs=15000,initWaitMs=10000,titleStallMs=12000,idleCompaction={}}) {
+export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,models=loadModels(),auth={mode:'claude_login'},webSearch=false,gatewayKey=null,gatewayUpstream=GATEWAY_UPSTREAM,log=()=>{},searchUpstream,searchTimeoutMs,imagesUpstream,imagesTimeoutMs,sleepGraceMs=300000,toolWaitMs=7200000,exitGraceMs=15000,initWaitMs=10000,titleStallMs=12000,idleCompaction={}}) {
   if(!AUTH_MODES.includes(auth?.mode))throw new Error(`Unknown auth mode ${auth?.mode}. Use one of: ${AUTH_MODES.join(', ')}.`);
   if(auth.mode==='api_key'&&typeof auth.apiKey!=='function')throw new Error('API key mode needs an apiKey function.');
   // Claude Code runs in claudeCwd and is handed files under stateDir, so a
@@ -162,11 +174,11 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
   pruneResponseCache(cacheDir);pruneToolSets(toolSetDir);
   const cacheTimer=setInterval(()=>{try{pruneResponseCache(cacheDir);pruneToolSets(toolSetDir);}catch(error){log('cache_cleanup_error',{message:error.message});}},900000);cacheTimer.unref();
   // resolvedModels maps a catalog slug to the model Claude Code last started
-  // for it, so later processes pin aliases to the same version.
-  const bridge={stateDir,token,claudeCwd,log,auth,models,webSearch:!!webSearch,searchUpstream,searchTimeoutMs,resolvedModels:new Map(),sleepGraceMs,toolWaitMs,exitGraceMs,initWaitMs,titleStallMs,sessions:new Map(),url:`http://127.0.0.1:${port}`};
+  // for it, which later processes pin their internal model choices to.
+  // planBlocks: when the plan accepts requests again (see notePlanBlock).
+  const bridge={stateDir,token,claudeCwd,log,auth,models,webSearch:!!webSearch,searchUpstream,searchTimeoutMs,resolvedModels:new Map(),planBlocks:new Map(),sleepGraceMs,toolWaitMs,exitGraceMs,initWaitMs,titleStallMs,sessions:new Map(),url:`http://127.0.0.1:${port}`};
   // startedModels keeps the same record across restarts, for the names the
-  // picker shows only. Pinning starts empty, so an alias still follows Claude
-  // Code to a new release after a restart.
+  // picker shows only.
   const startedFile=path.join(stateDir,'started-models.json');
   let started={};
   try{started=JSON.parse(fs.readFileSync(startedFile,'utf8'));}catch{}
@@ -198,6 +210,7 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
     fs.writeFileSync(headerFile,JSON.stringify(names),{mode:0o600});capturedHeaders=true;
     log('search_header_names',{names});
   }});
+  const images=createImageHandler({token,log,upstream:imagesUpstream,timeoutMs:imagesTimeoutMs});
   const readBody=async req=>{
     const chunks=[];let size=0;
     for await(const chunk of req){size+=chunk.length;if(size>MAX_REQUEST_BYTES)throw Object.assign(new Error(TOO_LARGE),{statusCode:413});chunks.push(chunk);}
@@ -225,6 +238,9 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
       return json(res,400,{error:{message:`Unknown model ${body.model}. This bridge serves ${models.list.map(m=>m.slug).join(', ')}. There is no fallback model.`}});
     }
     if(!Array.isArray(body.input)||body.stream!==true)return json(res,400,{error:{message:'Streaming Responses requests with an input array are required.'}});
+    // The call that asked the desktop to compact first, and its answer, are
+    // the bridge's own (see CHECKPOINT_CALL). Claude never sees them.
+    if(body.input.some(isCheckpointCall))body={...body,input:body.input.filter(x=>!isCheckpointCall(x)),__bridge_checkpoint_asked:true};
     // Remote compaction, which the app uses with its own provider, ends the
     // input with a compaction_trigger item.
     const kind=metadata.request_kind==='compaction'||body.input.at(-1)?.type==='compaction_trigger'?'compaction':metadata.request_kind??'turn';
@@ -239,9 +255,15 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
       if(req.gateway)searching=pickerSearch(hosted,req.headers,token);
     }
     validateRequestOptions(kind==='compaction'?{...body,tools:[]}:body);
-    // A chat title runs on the catalog's title model. The response names
-    // the model the desktop asked for.
-    const model=kind==='compaction'?asked:runModelFor(body,asked,models);
+    // A chat title runs on the catalog's title model, and a guess at the
+    // user's next message, or the home screen's suggestions, on its prediction
+    // model. The response names the model the desktop asked for. See
+    // predictionInput and SUGGESTIONS_SOURCE.
+    const prediction=kind!=='compaction'&&source===PREDICTION_SOURCE;
+    const suggesting=kind!=='compaction'&&source===SUGGESTIONS_SOURCE;
+    const model=kind==='compaction'?asked:prediction||suggesting?models.prediction??asked:runModelFor(body,asked,models);
+    if((prediction||suggesting)&&model.efforts.includes('low'))body={...body,reasoning:{...body.reasoning,effort:'low'}};
+    if(prediction){searching=null;body={...body,tools:[],__bridge_prediction:true};}
     // A title is written from the chat's first message and needs no tools.
     // The app sends the chat's tools with the request, and on November 20,
     // 2026 Haiku ran three host commands (a web search, a tool list and a
@@ -261,8 +283,9 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
       :{type:'message',id:x.id,role:'user',content:[{type:'input_text',text:String(x.encrypted_content??'').startsWith(BRIDGE_CHECKPOINT)
         ?checkpointText(x.encrypted_content,token)
         :'<context_checkpoint>Earlier conversation was compacted by another model. Its summary is encrypted for that model and is not available here; the messages kept after it follow. Ask the user if something important is missing.</context_checkpoint>'}]})};
+    if(prediction)body.input=predictionInput(body.input);
     if(kind==='compaction') {body.__bridge_compaction=true;body.tools=[];body.__bridge_turn_key=[thread,metadata.context_window_id??'default','turn',checkpointKey].join(':');}
-    body.__bridge_model=model;body.__bridge_thread=thread;body.__bridge_kind=kind;
+    body.__bridge_picker=!!req.gateway;body.__bridge_model=model;body.__bridge_thread=thread;body.__bridge_kind=kind;
     // The app marks requests from a subagent's thread, which is rarely resumed once its work is done.
     body.__bridge_subagent=!!(req.headers['x-openai-subagent']||req.headers['x-codex-parent-thread-id']);
     bridge.idle.threadSeen.set(thread,Date.now());
@@ -272,7 +295,7 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
     // run the turn again; the bridge marks its failures as final.
     if(req.appProvider)body.__bridge_final_errors=true;
     const key=[thread,metadata.context_window_id??'default',kind,checkpointKey].join(':');
-    bridge.log('request',{thread,model:model.slug,...(model!==asked?{title_for:asked.slug}:{}),...(listed?{}:{helper_for:String(body.model).slice(0,64)}),source,request_kind:kind,picker:req.gateway??false,app_provider:!!req.appProvider,window:metadata.window_number,tools:body.tools?.length,items:body.input.length,...(body.__bridge_subagent?{subagent:true}:{})});
+    bridge.log('request',{thread,model:model.slug,...(model!==asked?{[prediction?'prediction_for':suggesting?'suggestions_for':'title_for']:asked.slug}:{}),...(listed?{}:{helper_for:String(body.model).slice(0,64)}),source,request_kind:kind,picker:req.gateway??false,app_provider:!!req.appProvider,window:metadata.window_number,tools:body.tools?.length,items:body.input.length,...(body.__bridge_subagent?{subagent:true}:{})});
     if(!bridge.sessions.has(key))bridge.sessions.set(key,new Session(bridge,key));
     await bridge.sessions.get(key).accept(body,res,frames=>{
       try{const temp=cacheFile+'.tmp';fs.writeFileSync(temp,sealCheckpoint(frames,token),{mode:0o600});fs.renameSync(temp,cacheFile);}
@@ -314,6 +337,7 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
         if(!bridge.webSearch)return json(res,404,{error:{message:'Web search is turned off for this bridge. Run setup again with --web-search to turn it on.'}});
         return await search(req,res,{keyed:!!req.appProvider});
       }
+      if(req.method==='POST'&&IMAGE_ROUTES.has(url.pathname))return await images(req,res,IMAGE_ROUTES.get(url.pathname),{keyed:!!req.appProvider});
       let body;
       if(req.method==='POST') {
         const bytes=decode(await readBody(req),req.headers['content-encoding']);
@@ -350,6 +374,16 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
       else if(!res.writableEnded){res.write(`event: error\ndata: ${JSON.stringify({type:'error',message:error.message})}\n\n`);res.end();}
     }
   });
+  // The line says what opened the socket: the route without its key, the
+  // thread when a header names one, and the names of the other headers.
+  const STANDARD_UPGRADE_HEADERS=new Set(['host','connection','upgrade','authorization','user-agent','origin','accept','accept-encoding','accept-language','cache-control','pragma','x-claude-bridge-key']);
+  const upgradeInfo=req=>{
+    const pathname=String(req.url??'').split('?')[0];const keyed=pathname.startsWith('/k/');const h=req.headers;
+    const thread=h['thread-id']??h['session-id']??h.session_id;
+    const others=Object.keys(h).filter(x=>!STANDARD_UPGRADE_HEADERS.has(x)&&!x.startsWith('sec-websocket-')).slice(0,24);
+    return {provider:keyed?'app':'bridge',path:(keyed?pathname.replace(/^\/k\/[^/]*/,''):pathname).slice(0,64),...(thread?{thread:String(thread).slice(0,64)}:{}),
+      ...(h['x-openai-subagent']||h['x-codex-parent-thread-id']?{subagent:true}:{}),...(h['user-agent']?{agent:String(h['user-agent']).slice(0,80)}:{}),...(others.length?{headers:others}:{})};
+  };
   // An error here, before any key is checked, would end the whole bridge.
   server.on('upgrade',(req,socket,head)=>{
     // Node removes its own socket error listener before 'upgrade', so a client
@@ -359,7 +393,7 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
       const url=new URL(req.url,bridge.url);
       // The app's own provider opens a WebSocket first. 426 makes it switch the
       // chat to HTTP at once, without a retry or a notice.
-      if(url.pathname.startsWith('/k/')){log('websocket_refused',{});socket.end('HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');return;}
+      if(url.pathname.startsWith('/k/')){log('websocket_refused',upgradeInfo(req));socket.end('HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');return;}
       // The app can try a WebSocket on the window provider first. A missing
       // route makes it fall back to HTTP; a refusal would read as a login error.
       if(!url.pathname.startsWith('/g/')){socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');return;}
@@ -382,10 +416,13 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
   bridge.url=`http://127.0.0.1:${server.address().port}`;
   // A session stopped before Claude Code's init waits for it, so all are stopped before any is awaited.
   bridge.close=async()=>{clearInterval(cacheTimer);clearInterval(sessionTimer);gateway?.close();const all=[...bridge.sessions.values()];for(const s of all){if(s.stream?.final&&!s.stream.finished)s.stream.fail(RESTARTED_MID_REPLY);s.cancel('Bridge shutting down.');s.cancelIdle();}for(const s of all){await s.exiting;await s.idleJob;await s.mcp?.close();}server.closeAllConnections();await new Promise(r=>server.close(r));};
-  log('bridge_ready',{url:bridge.url,models:models.list.map(m=>m.slug),auth:auth.mode,web_search:bridge.webSearch,picker:!!gateway});return bridge;
+  log('bridge_ready',{url:bridge.url,version:VERSION,node:process.versions.node,pid:process.pid,models:models.list.map(m=>m.slug),auth:auth.mode,web_search:bridge.webSearch,picker:!!gateway});return bridge;
 }
 
-if(process.argv[1]===fileURLToPath(import.meta.url)) {
+// The service starts this file by the runtime folder's path as setup saved it,
+// which can go through a symlink. import.meta.url never does.
+const started=()=>{try{return fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url);}catch{return false;}};
+if(started()) {
   const runtime=process.env.CLAUDE_BRIDGE_RUNTIME;
   if(!runtime)throw new Error('Set CLAUDE_BRIDGE_RUNTIME to a private runtime directory.');
   const token=fs.readFileSync(path.join(runtime,'token'),'utf8').trim();
@@ -395,9 +432,19 @@ if(process.argv[1]===fileURLToPath(import.meta.url)) {
   // Picker mode is on once scripts/picker.py has created the gateway key.
   const keyFile=path.join(runtime,'gateway-key');
   const gatewayKey=fs.existsSync(keyFile)?fs.readFileSync(keyFile,'utf8').trim():null;
+  const log=(event,data)=>process.stdout.write(JSON.stringify({time:new Date().toISOString(),event,...data})+'\n');
   const bridge=await startBridge({stateDir:path.join(runtime,'sessions'),token,port:Number(process.env.CLAUDE_BRIDGE_PORT??DEFAULT_PORT),claude:findClaude(),auth,
-    webSearch:process.env.CLAUDE_BRIDGE_WEB_SEARCH==='1',gatewayKey,gatewayUpstream:process.env.CLAUDE_BRIDGE_GATEWAY_UPSTREAM||GATEWAY_UPSTREAM,idleCompaction:idleSettings(path.join(runtime,'settings.json')),
-    log:(event,data)=>process.stdout.write(JSON.stringify({time:new Date().toISOString(),event,...data})+'\n')});
+    webSearch:process.env.CLAUDE_BRIDGE_WEB_SEARCH==='1',gatewayKey,gatewayUpstream:process.env.CLAUDE_BRIDGE_GATEWAY_UPSTREAM||GATEWAY_UPSTREAM,idleCompaction:idleSettings(path.join(runtime,'settings.json')),log});
   fs.writeFileSync(path.join(runtime,'bridge.pid'),String(process.pid),{mode:0o600});
+  // After an app update closes the separate window, the launcher opens it
+  // again (see window.mjs). Picker mode has no such window to watch.
+  let app=null;
+  try{app=JSON.parse(fs.readFileSync(path.join(runtime,'launch.json'),'utf8')).app;}catch{}
+  if(app&&readSettings(path.join(runtime,'settings.json')).reopenWindow!==false){
+    const userData=path.join(runtime,'user-data');
+    const watcher=windowWatcher({app,userData,launch:()=>runLauncher(fileURLToPath(new URL('../scripts/launch.py',import.meta.url))),log});
+    const tick=()=>{if(fs.existsSync(userData))watcher.tick();};
+    setInterval(tick,WINDOW_POLL_MS).unref();tick();
+  }
   for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>bridge.close().then(()=>process.exit(0)));
 }
