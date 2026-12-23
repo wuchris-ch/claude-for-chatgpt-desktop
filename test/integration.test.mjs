@@ -611,7 +611,7 @@ test('the log records each API request, a retry, the plan\'s use and what a turn
  const first=request('log-probe one');const a=await(await post(first)).text();assert.match(JSON.stringify(output(a)),/LOGGED/);
  const pick=(event,keys)=>logs.filter(x=>x.event===event).map(x=>Object.fromEntries(keys.map(k=>[k,x[k]])));
  assert.deepEqual(pick('request',['thread','model']),[{thread:'fixture',model:MODEL}]);
- assert.deepEqual(pick('api_request',['model','auth','ttft_ms','input','cache_read','cache_write','cache_write_5m']),[{model:'claude-opus-5-5',auth:'claude_login',ttft_ms:1454,input:2,cache_read:42337,cache_write:646,cache_write_5m:undefined}]);
+ assert.deepEqual(pick('api_request',['model','auth','ttft_ms','input','cache_read','cache_write','cache_write_5m']),[{model:'claude-opus-5-6',auth:'claude_login',ttft_ms:1454,input:2,cache_read:42337,cache_write:646,cache_write_5m:undefined}]);
  // Claude Code names the status error_status; the bridge read error.status and logged nothing.
  assert.deepEqual(pick('upstream_retry',['attempt','max','status','error','delay_ms']),[{attempt:1,max:10,status:529,error:'server_error',delay_ms:1200}]);
  assert.deepEqual(pick('plan_use',['status','type','five_hour','seven_day','overage']),[{status:'allowed',type:'seven_day',five_hour:31,seven_day:25,overage:undefined}]);
@@ -782,23 +782,23 @@ test('each catalog model starts Claude Code with its own model, effort and name;
  const fable=await probe(post,'model-probe',{model:'claude-fable'},'t-fable');
  assert.deepEqual([fable.requested,fable.model,fable.effort,fable.identity],['fable','claude-fable-5-2','high','Claude Fable 5.2']);
  const opus=await probe(post,'model-probe',{},'t-opus');
- assert.deepEqual({requested:opus.requested,model:opus.model,effort:opus.effort,identity:opus.identity,webSearch:opus.webSearch},{requested:'opus',model:'claude-opus-5-5',effort:'medium',identity:'Claude Opus 5.5',webSearch:false});
+ assert.deepEqual({requested:opus.requested,model:opus.model,effort:opus.effort,identity:opus.identity,webSearch:opus.webSearch},{requested:'opus',model:'claude-opus-5-6',effort:'medium',identity:'Claude Opus 5.6',webSearch:false});
  const sonnet=await probe(post,'model-probe',{model:'claude-sonnet',reasoning:{effort:'high'}},'t-sonnet');
- assert.deepEqual([sonnet.requested,sonnet.model,sonnet.effort,sonnet.identity],['sonnet','claude-sonnet-5-5','high','Claude Sonnet 5.5']);
+ assert.deepEqual([sonnet.requested,sonnet.model,sonnet.effort,sonnet.identity],['sonnet','claude-sonnet-5-6','high','Claude Sonnet 5.6']);
  const haiku=await probe(post,'model-probe',{model:'claude-haiku',reasoning:{effort:'medium'}},'t-haiku');
  assert.deepEqual([haiku.requested,haiku.model,haiku.effort,haiku.identity],['haiku','claude-haiku-5-5','medium','Claude Haiku 5.5']);
  assert.deepEqual(logs.filter(x=>x.event==='claude_start').map(x=>[x.model,x.claude_model,x.effort]),[['claude-fable','fable','high'],['claude-opus','opus','medium'],['claude-sonnet','sonnet','high'],['claude-haiku','haiku','medium']]);
- assert.deepEqual(logs.filter(x=>x.event==='turn_complete').map(x=>x.model),['claude-fable-5-2','claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5']);
+ assert.deepEqual(logs.filter(x=>x.event==='turn_complete').map(x=>x.model),['claude-fable-5-2','claude-opus-5-6','claude-sonnet-5-6','claude-haiku-5-5']);
  const fixed=await setup(t,{models:parseModels({models:[{slug:'haiku-4-5',claude_model:'claude-haiku-4-5-20251001',display_name:'Claude Haiku 4.5',efforts:[],context_window:200000}]})});
  const old=await probe(fixed.post,'model-probe',{model:'haiku-4-5',reasoning:{effort:'medium'}},'t-haiku-4-5');
  assert.deepEqual([old.model,old.effort,old.identity],['claude-haiku-4-5-20251001',null,'Claude Haiku 4.5']);
 });
 test('unknown models and unsupported efforts are refused before Claude Code starts',async t=>{
  const {post,logs}=await setup(t);
- const unknown=await post({...request('x'),model:'claude-opus-5-5'});assert.equal(unknown.status,400);
- assert.match((await unknown.json()).error.message,/Unknown model claude-opus-5-5\. This bridge serves claude-fable, claude-opus, claude-sonnet, claude-haiku\. There is no fallback model\./);
+ const unknown=await post({...request('x'),model:'claude-opus-5-6'});assert.equal(unknown.status,400);
+ assert.match((await unknown.json()).error.message,/Unknown model claude-opus-5-6\. This bridge serves claude-fable, claude-opus, claude-sonnet, claude-haiku\. There is no fallback model\./);
  const effort=await post({...request('x'),model:'claude-sonnet',reasoning:{effort:'ultra'}});assert.equal(effort.status,400);
- assert.match((await effort.json()).error.message,/Claude Sonnet 5\.5 does not support ultra effort/);
+ assert.match((await effort.json()).error.message,/Claude Sonnet 5\.6 does not support ultra effort/);
  assert.equal(logs.some(x=>x.event==='claude_start'),false);
 });
 test('an alias is pinned to the model Claude Code first started for it',async t=>{
@@ -808,45 +808,45 @@ test('an alias is pinned to the model Claude Code first started for it',async t=
  assert.deepEqual(JSON.parse(a[0].content[0].text.slice(6)).pins,{fable:null,opus:null,sonnet:null,haiku:null,subagent:null});
  const second=JSON.parse(output(await(await post({...first,input:[...first.input,...a,...request('model-probe again','user2').input]})).text())[0].content[0].text.slice(6));
  assert.equal(second.resume,true);
- assert.deepEqual(second.pins,{fable:'claude-opus-5-5',opus:'claude-opus-5-5',sonnet:'claude-opus-5-5',haiku:'claude-opus-5-5',subagent:'claude-opus-5-5'});
+ assert.deepEqual(second.pins,{fable:'claude-opus-5-6',opus:'claude-opus-5-6',sonnet:'claude-opus-5-6',haiku:'claude-opus-5-6',subagent:'claude-opus-5-6'});
 });
 test('an alias accepts another version of its family; a pinned id or another family is refused',async t=>{
- withEnv(t,{FAKE_CLAUDE_MODEL:'claude-opus-5-6'});
+ withEnv(t,{FAKE_CLAUDE_MODEL:'claude-opus-5-7'});
  const alias=await setup(t);
- assert.equal((await probe(alias.post,'model-probe')).model,'claude-opus-5-6');
- const pinned=await setup(t,{models:parseModels({models:[{slug:'opus-pinned',claude_model:'claude-opus-5-5',display_name:'Claude Opus 5.5',efforts:['low','medium'],context_window:1000000}]})});
- assert.match(failure(await(await pinned.post({...request('hello'),model:'opus-pinned'})).text()),/Claude Code started claude-opus-5-6 for Claude Opus 5\.5 \(claude-opus-5-5\)\. The bridge does not switch models silently\./);
- process.env.FAKE_CLAUDE_MODEL='claude-sonnet-5-5';
- assert.match(failure(await(await alias.post(request('hello','u9'),{headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json','thread-id':'other-family'}})).text()),/started claude-sonnet-5-5 for Claude Opus 5\.5 \(opus\)/);
+ assert.equal((await probe(alias.post,'model-probe')).model,'claude-opus-5-7');
+ const pinned=await setup(t,{models:parseModels({models:[{slug:'opus-pinned',claude_model:'claude-opus-5-6',display_name:'Claude Opus 5.6',efforts:['low','medium'],context_window:1000000}]})});
+ assert.match(failure(await(await pinned.post({...request('hello'),model:'opus-pinned'})).text()),/Claude Code started claude-opus-5-7 for Claude Opus 5\.6 \(claude-opus-5-6\)\. The bridge does not switch models silently\./);
+ process.env.FAKE_CLAUDE_MODEL='claude-sonnet-5-6';
+ assert.match(failure(await(await alias.post(request('hello','u9'),{headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json','thread-id':'other-family'}})).text()),/started claude-sonnet-5-6 for Claude Opus 5\.6 \(opus\)/);
 });
 test('a new version from an alias renames its entry, and the name survives a restart without pinning the alias',async t=>{
- withEnv(t,{FAKE_CLAUDE_MODEL:'claude-opus-5-6'});
+ withEnv(t,{FAKE_CLAUDE_MODEL:'claude-opus-5-7'});
  const {b,dir,post}=await setup(t);
  const names=async bridge=>(await(await fetch(bridge.url+'/v1/models',{headers:{Authorization:'Bearer fixture-secret'}})).json()).data.map(m=>m.display_name);
- assert.deepEqual(await names(b),['Claude Fable 5.2','Claude Opus 5.5','Claude Sonnet 5.5','Claude Haiku 5.5']);
+ assert.deepEqual(await names(b),['Claude Fable 5.2','Claude Opus 5.6','Claude Sonnet 5.6','Claude Haiku 5.5']);
  const first=await probe(post,'model-probe',{},'t-new');
- assert.equal(first.identity,'Claude Opus 5.5');
- assert.deepEqual(await names(b),['Claude Fable 5.2','Claude Opus 5.6','Claude Sonnet 5.5','Claude Haiku 5.5']);
- assert.equal((await probe(post,'model-probe',{},'t-next')).identity,'Claude Opus 5.6');
- assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'started-models.json'),'utf8')),{'claude-opus':'claude-opus-5-6'});
+ assert.equal(first.identity,'Claude Opus 5.6');
+ assert.deepEqual(await names(b),['Claude Fable 5.2','Claude Opus 5.7','Claude Sonnet 5.6','Claude Haiku 5.5']);
+ assert.equal((await probe(post,'model-probe',{},'t-next')).identity,'Claude Opus 5.7');
+ assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'started-models.json'),'utf8')),{'claude-opus':'claude-opus-5-7'});
  await b.close();
  const again=await startBridge({stateDir:dir,token:'fixture-secret',port:0,claude:fixture});
  t.after(()=>again.close());
- assert.deepEqual(await names(again),['Claude Fable 5.2','Claude Opus 5.6','Claude Sonnet 5.5','Claude Haiku 5.5']);
+ assert.deepEqual(await names(again),['Claude Fable 5.2','Claude Opus 5.7','Claude Sonnet 5.6','Claude Haiku 5.5']);
  assert.equal(again.resolvedModels.size,0);
  const restarted=await probe((body,extra)=>fetch(again.url+'/v1/responses',{method:'POST',body:JSON.stringify(body),...extra}),'model-probe',{},'t-restart');
- assert.deepEqual([restarted.identity,restarted.pins.opus],['Claude Opus 5.6',null]);
+ assert.deepEqual([restarted.identity,restarted.pins.opus],['Claude Opus 5.7',null]);
 });
 test('a fallback model mid-turn fails the turn instead of switching silently',async t=>{
  const {post,logs}=await setup(t);
- assert.match(failure(await(await post(request('fallback-model'))).text()),/answered with claude-opus-4-8 instead of claude-opus-5-5\. Its safety classifiers can re-run a flagged request on a fallback model/);
+ assert.match(failure(await(await post(request('fallback-model'))).text()),/answered with claude-opus-4-8 instead of claude-opus-5-6\. Its safety classifiers can re-run a flagged request on a fallback model/);
  assert.equal(logs.some(x=>x.event==='turn_complete'),false);
 });
 test('switching Claude models between turns resumes the native session on the new model',async t=>{
  const {post,logs}=await setup(t);const first=request('model-probe');
  const a=output(await(await post(first)).text());
  const next=JSON.parse(output(await(await post({...first,model:'claude-sonnet',input:[...first.input,...a,...request('model-probe on sonnet','user2').input]})).text())[0].content[0].text.slice(6));
- assert.deepEqual([next.requested,next.model,next.resume,next.identity],['sonnet','claude-sonnet-5-5',true,'Claude Sonnet 5.5']);
+ assert.deepEqual([next.requested,next.model,next.resume,next.identity],['sonnet','claude-sonnet-5-6',true,'Claude Sonnet 5.6']);
  assert.ok(logs.some(x=>x.event==='model_switched'&&x.from==='claude-opus'&&x.to==='claude-sonnet'));
  assert.equal(logs.some(x=>['history_branch_rebuilt','regeneration_rebuilt','error'].includes(x.event)),false);
 });
@@ -862,12 +862,12 @@ test('a compaction fork keeps the session model even when the desktop asks with 
  const {post,logs}=await setup(t);const first={...request('hello'),model:'claude-sonnet',reasoning:{effort:'low'}};
  const answer=output(await(await post(first)).text());
  const report=JSON.parse((await checkpoint(await compact(post,{...first,model:'claude-opus',reasoning:{effort:'high'},input:[...first.input,...answer,request('next question','user2').input[0]]}))).replace(/^FORK /,''));
- assert.equal(report.fork,true);assert.equal(report.model,'claude-sonnet-5-5');assert.equal(report.effort,'low');
+ assert.equal(report.fork,true);assert.equal(report.model,'claude-sonnet-5-6');assert.equal(report.effort,'low');
  assert.ok(logs.some(x=>x.event==='compaction_fork'));
 });
 test('the models endpoint and health check list the catalog, auth mode and search setting',async t=>{
  const {b}=await setup(t);const get=p=>fetch(b.url+p,{headers:{Authorization:'Bearer fixture-secret'}}).then(r=>r.json());
- assert.deepEqual((await get('/v1/models')).data.map(m=>[m.id,m.display_name]),[['claude-fable','Claude Fable 5.2'],['claude-opus','Claude Opus 5.5'],['claude-sonnet','Claude Sonnet 5.5'],['claude-haiku','Claude Haiku 5.5']]);
+ assert.deepEqual((await get('/v1/models')).data.map(m=>[m.id,m.display_name]),[['claude-fable','Claude Fable 5.2'],['claude-opus','Claude Opus 5.6'],['claude-sonnet','Claude Sonnet 5.6'],['claude-haiku','Claude Haiku 5.5']]);
  const health=await get('/health');
  assert.deepEqual([health.models,health.auth,health.web_search],[['claude-fable','claude-opus','claude-sonnet','claude-haiku'],'claude_login',false]);
 });
@@ -1017,7 +1017,7 @@ test('a message sent after an API error follows the note, and an error that is n
 test('a message the safety filter flags ends with a plain note, and Claude Code does not run it again on another model',async t=>{
  const {post,logs,dir}=await setup(t);const first=request('safety-flag please');
  const said=failure(await(await post(first)).text());
- assert.match(said,/^Claude Opus 5\.5's safety filter flagged this message, so it did not reply\. The bridge runs only the model you picked, so Claude Code does not retry on an older model\. To continue, switch this chat to Claude Haiku 5\.5 or rephrase the message\.\n\nAPI Error: Opus 5\.5's safeguards flagged/);
+ assert.match(said,/^Claude Opus 5\.6's safety filter flagged this message, so it did not reply\. The bridge runs only the model you picked, so Claude Code does not retry on an older model\. To continue, switch this chat to Claude Haiku 5\.5 or rephrase the message\.\n\nAPI Error: Opus 5\.6's safeguards flagged/);
  assert.match(said,/Request ID: req_fixture/);assert.doesNotMatch(said,/instead of/);
  assert.ok(logs.some(x=>x.event==='safety_flag'&&x.model==='claude-opus'));
  // The turn resumes on the model the user switches to.

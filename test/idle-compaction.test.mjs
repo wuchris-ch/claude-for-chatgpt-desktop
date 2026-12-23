@@ -65,7 +65,7 @@ test('an idle turn is compacted on a fork with its own settings, and a cold next
  const [run]=compactions();
  assert.deepEqual({fork:run.fork,from:run.from,effort:run.effort,slash:run.slash,tools:run.tools},{fork:true,from:original,effort:'high',slash:true,tools:['exec']});
  // The alias runs the model the session ran, whose cache it reads.
- assert.deepEqual({requested:run.requested,model:run.model,pin:run.pin},{requested:'opus',model:'claude-opus-5-5',pin:'claude-opus-5-5'});
+ assert.deepEqual({requested:run.requested,model:run.model,pin:run.pin},{requested:'opus',model:'claude-opus-5-6',pin:'claude-opus-5-6'});
  assert.match(run.prompt,/^fixture/);
  assert.deepEqual({claudeId:s.record.idle.claudeId,before:s.record.idle.before,after:s.record.idle.after},{claudeId:run.session_id,before:381000,after:12000});
  assert.equal(s.record.claudeId,original);assert.ok(logs.some(x=>x.event==='idle_compacted'&&x.before===381000&&x.after===12000));

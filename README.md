@@ -91,7 +91,7 @@ To open the window later, double-click **Open ChatGPT with Claude.command** in t
 **Switch models freely**
 
 - Claude and GPT in the same chat. Claude sees what GPT did, and GPT can read Claude's summaries.
-- Each Claude entry carries the version Claude Code runs, such as Claude Opus 5.5.
+- Each Claude entry carries the version Claude Code runs, such as Claude Opus 5.6.
 - GPT keeps its own login, connection and compaction.
 
 **Fast and cheap on long chats**
@@ -117,7 +117,7 @@ To open the window later, double-click **Open ChatGPT with Claude.command** in t
 - **Claude Code's own setup is not used.** The bridge gives Claude the app's tools and prompt instead of Claude Code's, ignores Claude Code's settings files, and clears `ANTHROPIC_*` variables, so Bedrock, Vertex, `apiKeyHelper` and custom endpoint setups don't apply.
 - **Messages arrive as written.** Every message the bridge sends to Claude Code is marked `client_composed`. Claude Code then does not read a file named by an `@/path` in the text, and does not run text that starts with `/` as a command.
 - **The full tool set for Claude.** Each Claude entry in the app's model list is a copy of one of the app's own GPT entries, which sets what the engine offers the model: the multi-agent version, `clock.sleep`, the async question card and the base prompt. The bridge copies the entry that turns on the most, not the first in the list.
-- **No silent model switches.** When a model's safety classifier flags a message, Claude Code would run it again on an older model, such as Opus 4.8 for Opus 5.5. The bridge turns that retry off. The turn ends with a note that names the model and tells you to switch the chat to Haiku or rephrase the message. If Claude Code still answers on another model, the bridge stops the turn and says why.
+- **No silent model switches.** When a model's safety classifier flags a message, Claude Code would run it again on an older model, such as Opus 4.8 for Opus 5.6. The bridge turns that retry off. The turn ends with a note that names the model and tells you to switch the chat to Haiku or rephrase the message. If Claude Code still answers on another model, the bridge stops the turn and says why.
 - **Long browser runs** drop older screenshots from Claude's context in batches (the app keeps them), so Claude takes a fresh screenshot when it needs one.
 
 ## How it works

@@ -74,8 +74,8 @@ test('system prompt corrects Codex identity and working directory for either too
  assert.match(code,/^# Personality\n\nYou are curious\.\n\ndev rule\n\n/);
  assert.match(code,/\n\nYou are Claude Sonnet, the main assistant\./);
  // Since October 9, 2026 the base prompt arrives as a developer message with empty instructions.
- const moved=systemPrompt({instructions:'',input:[{type:'message',role:'developer',content:'You are Claude Opus 5.5, running as the main assistant.\n\n# Personality\n\nAs Codex, you are curious.'},{type:'message',role:'developer',content:'dev rule'}]},{name:'Claude Opus 5.5'});
- assert.match(moved,/^You are Claude Opus 5\.5, running as the main assistant\.\n\n# Personality\n\nYou are curious\.\n\ndev rule\n\nYou are Claude Opus 5\.5, the main assistant\./);
+ const moved=systemPrompt({instructions:'',input:[{type:'message',role:'developer',content:'You are Claude Opus 5.6, running as the main assistant.\n\n# Personality\n\nAs Codex, you are curious.'},{type:'message',role:'developer',content:'dev rule'}]},{name:'Claude Opus 5.6'});
+ assert.match(moved,/^You are Claude Opus 5\.6, running as the main assistant\.\n\n# Personality\n\nYou are curious\.\n\ndev rule\n\nYou are Claude Opus 5\.6, the main assistant\./);
  assert.doesNotMatch(moved,/As Codex/);
  assert.match(code,/inside exec as tools\.web__run/);
  assert.match(code,/exec_command and apply_patch are not top-level tools here\. Call them only from exec JavaScript as tools\.<name>, for example await tools\.exec_command/);
@@ -481,4 +481,14 @@ test('a replay over the budget leaves out the oldest tool outputs, then whole it
  // A result is not left without its call, and the newest item always stays.
  const pair=fitReplay([user('Start.','u1'),said(big),call(1),result(1,'ok'),user('Continue.','u2')],10);
  assert.deepEqual(pair.items.map(x=>x.role??x.type),['user','developer','user']);assert.equal(pair.dropped,3);
+});
+
+test('the shell notes follow the shell the host reports, not the system the bridge runs on',()=>{
+ const exec=rules=>({type:'custom',name:'exec',description:'### `exec_command`\nRuns a command.\n'+rules+'\n### `apply_patch`\nEdits files.'});
+ const told=tool=>systemPrompt({input:[{type:'message',role:'user',content:'hi'}],tools:[tool]},{name:'Claude Opus'})+normalizeTools([tool])[0].description;
+ const windows=told(exec('Windows safety rules:\n- Use one shell.')),unix=told(exec('shell?: string; In PowerShell, false skips profiles.'));
+ assert.match(windows,/Remove-Item -LiteralPath path -Recurse without -Force/);assert.match(windows,/Select-Object -First, Measure-Object -Line, or max_output_tokens/);
+ assert.doesNotMatch(windows,/rm -rf|mktemp|nohup|wc -l|grep/);
+ assert.match(unix,/rm -f or rm -rf/);assert.match(unix,/head, grep -c, wc -l/);assert.doesNotMatch(unix,/Remove-Item|Start-Process/);
+ assert.match(systemPrompt({input:[],tools:[{type:'function',name:'exec_command',description:'Windows safety rules:'}]},{name:'Claude Opus'}),/The shell is PowerShell/);
 });

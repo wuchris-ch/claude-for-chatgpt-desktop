@@ -13,18 +13,18 @@ test('the shipped catalog offers Fable, Opus, Sonnet and Haiku through Claude Co
  assert.equal(models.default,'claude-opus');
  assert.deepEqual(models.list.map(m=>[m.slug,m.claude_model,m.display_name,m.default_effort,m.context_window]),[
   ['claude-fable','fable','Claude Fable 5.2','high',1000000],
-  ['claude-opus','opus','Claude Opus 5.5','medium',1000000],
-  ['claude-sonnet','sonnet','Claude Sonnet 5.5','medium',1000000],
+  ['claude-opus','opus','Claude Opus 5.6','medium',1000000],
+  ['claude-sonnet','sonnet','Claude Sonnet 5.6','medium',1000000],
   ['claude-haiku','haiku','Claude Haiku 5.5','medium',1000000]]);
  assert.equal(models.get('claude-fable').family,'fable');
  assert.deepEqual(models.get('claude-fable').efforts,['low','medium','high','xhigh','max']);
  assert.deepEqual(models.get('claude-sonnet').efforts,['low','medium','high','xhigh','max']);
  assert.deepEqual(models.get('claude-haiku').efforts,['low','medium','high','xhigh','max']);
- assert.equal(models.get('claude-opus-5-5'),undefined);
+ assert.equal(models.get('claude-opus-5-6'),undefined);
 });
 test('CLAUDE_BRIDGE_MODELS points the bridge at a custom catalog',t=>{
  const file=path.join(fs.mkdtempSync(path.join(os.tmpdir(),'models-')),'models.json');
- fs.writeFileSync(file,JSON.stringify({models:[entry({slug:'opus-pinned',claude_model:'claude-opus-5-5',display_name:'Claude Opus 5.5'})]}));
+ fs.writeFileSync(file,JSON.stringify({models:[entry({slug:'opus-pinned',claude_model:'claude-opus-5-6',display_name:'Claude Opus 5.6'})]}));
  t.after(()=>fs.rmSync(path.dirname(file),{recursive:true}));
  const models=loadModels(file);
  assert.equal(models.default,'opus-pinned');assert.equal(models.get('opus-pinned').family,null);assert.equal(models.get('opus-pinned').default_effort,'medium');
@@ -78,27 +78,27 @@ test('a chat title request runs on the catalog\'s title model',()=>{
  assert.throws(()=>parseModels({title_model:'z',models:[entry('a')]}),/Title model z is not in the catalog/);
 });
 test('aliases follow their family; model ids match exactly',()=>{
- assert.equal(familyOf('opus'),'opus');assert.equal(familyOf('Sonnet[1m]'),'sonnet');assert.equal(familyOf('claude-opus-5-5'),null);
+ assert.equal(familyOf('opus'),'opus');assert.equal(familyOf('Sonnet[1m]'),'sonnet');assert.equal(familyOf('claude-opus-5-6'),null);
  const alias=parseModels({models:[entry()]}).get('m');
- assert.ok(startedModelMatches(alias,'claude-opus-5-5'));assert.ok(startedModelMatches(alias,'claude-opus-6'));
- assert.ok(!startedModelMatches(alias,'claude-sonnet-5-5'));assert.ok(!startedModelMatches(alias,undefined));
- const pinned=parseModels({models:[entry({claude_model:'claude-opus-5-5[1m]'})]}).get('m');
- assert.ok(startedModelMatches(pinned,'claude-opus-5-5'));assert.ok(startedModelMatches(pinned,'claude-opus-5-5[1m]'));
- assert.ok(!startedModelMatches(pinned,'claude-opus-5-6'));
+ assert.ok(startedModelMatches(alias,'claude-opus-5-6'));assert.ok(startedModelMatches(alias,'claude-opus-6'));
+ assert.ok(!startedModelMatches(alias,'claude-sonnet-5-6'));assert.ok(!startedModelMatches(alias,undefined));
+ const pinned=parseModels({models:[entry({claude_model:'claude-opus-5-6[1m]'})]}).get('m');
+ assert.ok(startedModelMatches(pinned,'claude-opus-5-6'));assert.ok(startedModelMatches(pinned,'claude-opus-5-6[1m]'));
+ assert.ok(!startedModelMatches(pinned,'claude-opus-5-7'));
 });
 test('an alias entry is named after the version Claude Code started; a pinned entry keeps its name',()=>{
  assert.deepEqual(['claude-fable-5-1','claude-opus-5','claude-haiku-4-5-20251001','claude-opus-6[1m]','gpt-6','claude-opus-latest'].map(id=>versionOf(id)),['5.1','5','4.5','6',null,null]);
- assert.equal(versionOf('claude-opus-5-5','fable'),null);
+ assert.equal(versionOf('claude-opus-5-6','fable'),null);
  const [fable,haiku]=parseModels({models:[entry({slug:'f',claude_model:'fable',display_name:'Claude Fable 5.1'}),entry({slug:'h',claude_model:'haiku',display_name:'Claude Haiku'})]}).list;
  assert.equal(labelFor(fable),'Claude Fable 5.1');
  assert.equal(labelFor(fable,'claude-fable-5-5'),'Claude Fable 5.5');
- assert.equal(labelFor(fable,'claude-opus-5-5'),'Claude Fable 5.1');
+ assert.equal(labelFor(fable,'claude-opus-5-6'),'Claude Fable 5.1');
  assert.equal(labelFor(haiku,'claude-haiku-4-5-20251001'),'Claude Haiku 4.5');
- const pinned=parseModels({models:[entry({claude_model:'claude-opus-5-5',display_name:'My Opus'})]}).get('m');
- assert.equal(labelFor(pinned,'claude-opus-5-5'),'My Opus');
+ const pinned=parseModels({models:[entry({claude_model:'claude-opus-5-6',display_name:'My Opus'})]}).get('m');
+ assert.equal(labelFor(pinned,'claude-opus-5-6'),'My Opus');
  const models=loadModels();
- assert.deepEqual(labeled(models,new Map([['claude-opus','claude-opus-5-6']])).list.map(m=>m.display_name),['Claude Fable 5.2','Claude Opus 5.6','Claude Sonnet 5.5','Claude Haiku 5.5']);
- assert.equal(models.get('claude-opus').display_name,'Claude Opus 5.5');
+ assert.deepEqual(labeled(models,new Map([['claude-opus','claude-opus-5-7']])).list.map(m=>m.display_name),['Claude Fable 5.2','Claude Opus 5.7','Claude Sonnet 5.6','Claude Haiku 5.5']);
+ assert.equal(models.get('claude-opus').display_name,'Claude Opus 5.6');
 });
 test('effort defaults per model, and models without effort take none',()=>{
  const models=loadModels();
@@ -108,7 +108,7 @@ test('effort defaults per model, and models without effort take none',()=>{
  assert.equal(effortFor(models.get('claude-haiku')),'medium');
  const fixed=parseModels({models:[entry({slug:'haiku-4-5',claude_model:'claude-haiku-4-5-20251001',display_name:'Claude Haiku 4.5',efforts:[]})]}).get('haiku-4-5');
  assert.equal(effortFor(fixed,'high'),null);assert.equal(effortFor(fixed),null);
- assert.throws(()=>effortFor(models.get('claude-opus'),'ultra'),e=>e.statusCode===400&&/Claude Opus 5\.5 does not support ultra effort\. Choose one of: low, medium, high, xhigh, max\./.test(e.message));
+ assert.throws(()=>effortFor(models.get('claude-opus'),'ultra'),e=>e.statusCode===400&&/Claude Opus 5\.6 does not support ultra effort\. Choose one of: low, medium, high, xhigh, max\./.test(e.message));
 });
 
 test('the bridge and the Python setup build the same catalog entries and names',async()=>{
@@ -120,7 +120,7 @@ test('the bridge and the Python setup build the same catalog entries and names',
  const python=JSON.parse(execFileSync(process.platform==='win32'?'python':'python3',['-c',script,JSON.stringify(template),JSON.stringify(started)],{cwd:new URL('..',import.meta.url),encoding:'utf8'}));
  const node=catalogEntries(template,labeled(loadModels(),new Map(Object.entries(started))));
  assert.deepEqual(node,python);
- assert.deepEqual(node.map(m=>m.display_name),['Claude Fable 5.5','Claude Opus 5.5','Claude Sonnet 5.5','Claude Haiku 5']);
+ assert.deepEqual(node.map(m=>m.display_name),['Claude Fable 5.5','Claude Opus 5.6','Claude Sonnet 5.6','Claude Haiku 5']);
  assert.match(node[0].model_messages.instructions_template,/^You are Claude Fable 5\.5, running as the main assistant/);
 });
 
@@ -133,9 +133,9 @@ test('GPT\'s none and minimal effort map to the lowest Claude effort; other unkn
 
 test('a safety flag names the model that flagged it and a Haiku model to switch to',()=>{
  const models=parseModels(JSON.parse(fs.readFileSync(new URL('../claude-models.json',import.meta.url),'utf8')));
- const said="API Error: Opus 5.5's safeguards flagged this message.\n\nRequest ID: req_1";
+ const said="API Error: Opus 5.6's safeguards flagged this message.\n\nRequest ID: req_1";
  assert.equal(isSafetyFlag(said),true);assert.equal(isSafetyFlag('API Error: 529 Overloaded.'),false);assert.equal(isSafetyFlag(undefined),false);
- assert.match(safetyFlagNote(models.get('claude-fable'),models,said),/^Claude Fable 5\.2's safety filter flagged.*switch this chat to Claude Haiku 5\.5 or rephrase the message\.\n\nAPI Error: Opus 5\.5's safeguards.*req_1$/s);
+ assert.match(safetyFlagNote(models.get('claude-fable'),models,said),/^Claude Fable 5\.2's safety filter flagged.*switch this chat to Claude Haiku 5\.5 or rephrase the message\.\n\nAPI Error: Opus 5\.6's safeguards.*req_1$/s);
  // Haiku itself, or a catalog without Haiku, points at another model.
  assert.match(safetyFlagNote(models.get('claude-haiku'),models,said),/switch this chat to another model or rephrase/);
  const noHaiku={list:models.list.filter(m=>!/haiku/.test(m.claude_model))};

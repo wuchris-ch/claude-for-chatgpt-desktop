@@ -34,7 +34,7 @@ test('a new turn after a Stop during a host tool resumes as a stopped turn, not 
  assert.equal(logs.some(x=>x.event==='history_import'),false);
 });
 test('a tool cycle keeps its system prompt when Claude Code reports a newer version of the alias',async t=>{
- const previous=process.env.FAKE_CLAUDE_MODEL;process.env.FAKE_CLAUDE_MODEL='claude-opus-5-6';
+ const previous=process.env.FAKE_CLAUDE_MODEL;process.env.FAKE_CLAUDE_MODEL='claude-opus-5-7';
  t.after(()=>{if(previous===undefined)delete process.env.FAKE_CLAUDE_MODEL;else process.env.FAKE_CLAUDE_MODEL=previous;});
  const {post,logs}=await setup(t);const first=request('invoke-tool');
  const call=output(await post(first))[0];
@@ -46,17 +46,17 @@ test('a tool cycle keeps its system prompt when Claude Code reports a newer vers
 test('a thread that started on GPT gives Claude its own identity, not the Codex one',()=>{
  // A picker thread started on GPT keeps GPT's base prompt as its leading developer message.
  const base='You are Codex, an agent based on GPT-6. You and the user share one workspace, and your job is to collaborate with them until their intended goal is completely handled.\n\n# Personality\n\nAs Codex, you are pragmatic.';
- const prompt=systemPrompt({input:[{type:'message',role:'developer',content:[{type:'input_text',text:base}]},{type:'message',role:'user',content:'hi'}]},{name:'Claude Opus 5.5'});
- assert.match(prompt,/^You are Claude Opus 5\.5, running as the main assistant in ChatGPT Desktop\. You and the user share one workspace/);
+ const prompt=systemPrompt({input:[{type:'message',role:'developer',content:[{type:'input_text',text:base}]},{type:'message',role:'user',content:'hi'}]},{name:'Claude Opus 5.6'});
+ assert.match(prompt,/^You are Claude Opus 5\.6, running as the main assistant in ChatGPT Desktop\. You and the user share one workspace/);
  assert.doesNotMatch(prompt,/Codex|GPT-6/);
  // A Claude catalog prompt is left as it is.
- const own='You are Claude Opus 5.5, running as the main assistant in ChatGPT Desktop. Rules.';
- assert.ok(systemPrompt({input:[{type:'message',role:'developer',content:own},{type:'message',role:'user',content:'hi'}]},{name:'Claude Opus 5.5'}).startsWith(own));
+ const own='You are Claude Opus 5.6, running as the main assistant in ChatGPT Desktop. Rules.';
+ assert.ok(systemPrompt({input:[{type:'message',role:'developer',content:own},{type:'message',role:'user',content:'hi'}]},{name:'Claude Opus 5.6'}).startsWith(own));
 });
 test('a thread that started on another Claude model, or on an older release of its alias, names the model that runs',()=>{
  const own=name=>`You are ${name}, running as the main assistant in ChatGPT Desktop. Rules.`;
  const prompt=(base,name)=>systemPrompt({input:[{type:'message',role:'developer',content:base},{type:'message',role:'user',content:'hi'}]},{name});
  assert.ok(prompt(own('Claude Fable 5.1'),'Claude Fable 5.2').startsWith(own('Claude Fable 5.2')));
- assert.ok(prompt(own('Claude Opus 5.5'),'Claude Sonnet 5.5').startsWith(own('Claude Sonnet 5.5')));
- assert.doesNotMatch(prompt(own('Claude Opus 5.5'),'Claude Sonnet 5.5'),/Opus/);
+ assert.ok(prompt(own('Claude Opus 5.6'),'Claude Sonnet 5.6').startsWith(own('Claude Sonnet 5.6')));
+ assert.doesNotMatch(prompt(own('Claude Opus 5.6'),'Claude Sonnet 5.6'),/Opus/);
 });

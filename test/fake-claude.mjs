@@ -9,7 +9,7 @@ import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/st
 const arg=name=>process.argv[process.argv.indexOf(name)+1];
 // Like Claude Code, an alias resolves through the ANTHROPIC_DEFAULT_*_MODEL
 // pins or its built-in table. FAKE_CLAUDE_MODEL simulates a substituted model.
-const ALIASES={fable:'claude-fable-5-2',opus:'claude-opus-5-5',sonnet:'claude-sonnet-5-5',haiku:'claude-haiku-5-5'};
+const ALIASES={fable:'claude-fable-5-2',opus:'claude-opus-5-6',sonnet:'claude-sonnet-5-6',haiku:'claude-haiku-5-5'};
 const PINS={fable:process.env.ANTHROPIC_DEFAULT_FABLE_MODEL,opus:process.env.ANTHROPIC_DEFAULT_OPUS_MODEL,sonnet:process.env.ANTHROPIC_DEFAULT_SONNET_MODEL,haiku:process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL};
 const requested=arg('--model');
 const model=process.env.FAKE_CLAUDE_MODEL||PINS[requested]||ALIASES[requested]||requested;
@@ -234,7 +234,7 @@ input.on('line',async line=>{
  // off, it ends the turn with a synthetic invalid_request error.
  if(request.includes('safety-flag')) {
   if(!process.env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK){send({type:'assistant',uuid:randomUUID(),message:{model:'claude-opus-4-8',content:[{type:'text',text:'Fallback answer.'}]}});finish();return;}
-  const said="API Error: Opus 5.5's safeguards flagged this message. Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag legitimate cybersecurity work.\n\nDetails: `[cyber]`\n\nRequest ID: req_fixture";
+  const said="API Error: Opus 5.6's safeguards flagged this message. Our intentionally broad safeguards allow us to deliver more capabilities faster, but can sometimes flag legitimate cybersecurity work.\n\nDetails: `[cyber]`\n\nRequest ID: req_fixture";
   send({type:'assistant',uuid:randomUUID(),error:'invalid_request',isApiErrorMessage:true,message:{model:'<synthetic>',content:[{type:'text',text:said}]}});
   send({type:'result',subtype:'success',is_error:true,result:said,modelUsage:{},permission_denials:[]});return;
  }

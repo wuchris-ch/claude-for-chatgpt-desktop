@@ -127,7 +127,11 @@ Rules: the first line is *** Begin Patch and the last line is exactly *** End Pa
 // one-line JSON file) pushed the whole cell past its budget and the middle cut
 // hid the other commands' results.
 export const EXEC_OUTPUT_NOTE='Everything one exec cell prints shares one output budget (max_output_tokens, 10,000 tokens by default), and the host cuts text from the middle when it is exceeded. When a cell runs several commands, keep each result small (head, grep -c, wc -l, or max_output_tokens on each exec_command) and run anything that may print a lot, such as grep on a minified or single-line file, in its own cell, so one large result cannot hide the others.';
+export const EXEC_OUTPUT_NOTE_WINDOWS=EXEC_OUTPUT_NOTE.replace('head, grep -c, wc -l,','Select-Object -First, Measure-Object -Line,').replace('such as grep on','such as Select-String on');
 export const EXEC_STRING_NOTE='In exec, JavaScript template literals interpret backslashes, backticks and ${...}. When a patch, file body or shell script contains any of them, escape them (\\\\, \\`, \\${) or build the string without a template literal, so the text reaches the tool unchanged.';
+// The desktop puts these rules in its shell tool's description when that shell
+// is PowerShell. In WSL it runs bash, so the bridge's own system does not tell.
+const usesPowerShell=t=>/\bWindows safety rules\b/i.test(t?.description??'');
 const APPLY_PATCH_DOC='The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON.';
 
 function toolDescription(t) {
@@ -136,7 +140,7 @@ function toolDescription(t) {
   if(t.name==='apply_patch')return description+'\n\n'+APPLY_PATCH_GUIDE;
   if(t.name==='exec'&&description.includes('apply_patch')) {
     const withGuide=description.includes(APPLY_PATCH_DOC)?description.replace(APPLY_PATCH_DOC,APPLY_PATCH_DOC+'\n\n'+APPLY_PATCH_GUIDE):description+'\n\n'+APPLY_PATCH_GUIDE;
-    return withGuide+'\n\n'+EXEC_STRING_NOTE+'\n\n'+EXEC_OUTPUT_NOTE;
+    return withGuide+'\n\n'+EXEC_STRING_NOTE+'\n\n'+(usesPowerShell(t)?EXEC_OUTPUT_NOTE_WINDOWS:EXEC_OUTPUT_NOTE);
   }
   return description;
 }
@@ -395,10 +399,17 @@ const CWD_NOTE='Claude Code’s environment note names a private empty folder as
 // Codex refuses rm -f style commands outright when approvals are off. Opus
 // habitually cleans up with rm -rf, which lost whole chained commands.
 const HOST_POLICY_NOTE='The host refuses any shell command containing rm -f or rm -rf, and refuses the whole command line, including anything chained with it. Use rm -r, plain rm or trash instead.';
+// On Windows with ChatGPT 26.1218.5643 the host stopped Remove-Item -Recurse
+// -Force, and rm with -Force, for approval, and refused both when nobody could
+// approve. The same commands without -Force ran.
+const HOST_POLICY_NOTE_WINDOWS='The host stops Remove-Item or rm with -Recurse and -Force for approval, and refuses the whole command line when it cannot ask, including anything chained with it. Use Remove-Item -LiteralPath path -Recurse without -Force. The shell is PowerShell: in version 5.1, && and || do not exist, and > and Set-Content do not write plain UTF-8, so change text files with apply_patch.';
 // Benchmarks showed Opus reading PDFs as text only (missing an image stamp),
 // then rendering pages next to the PDF inside the user's project, and losing
 // time to background jobs the host kills when the command returns.
 const TOOL_HABITS_NOTE='To read a PDF, render its pages to images in a new temporary directory (for example pdftoppm -png -r 100 file.pdf "$(mktemp -d)/page") and look at them with view_image, because text extraction misses stamps, scans and handwriting. Keep the renders out of the user’s project. Background processes started with & or nohup are killed when the shell command returns, so run long jobs in the foreground with a timeout long enough to finish.';
+// Windows has no pdftoppm of its own, and a process started with Start-Process
+// kept running after the shell command returned.
+const TOOL_HABITS_NOTE_WINDOWS='To read a PDF, render its pages to images in a new folder under $env:TEMP, with pdftoppm or a PDF library if one is installed, and look at them with view_image, because text extraction misses stamps, scans and handwriting. Keep the renders out of the user’s project. A process started with Start-Process -WindowStyle Hidden keeps running after the shell command returns: write its output to a file, and stop it when it is no longer needed.';
 // Desktop 26.1007.71326 schedules yearly and monthly automation rules with
 // BYHOUR read as UTC (daily and weekly rules use local time), and reschedules
 // a heartbeat after it runs even with COUNT=1. On October 14 and 15, 2026 three
@@ -472,6 +483,7 @@ export function systemPrompt(body, {name, webSearch = false}) {
     : exec
     ? 'Web search is available inside exec as tools.web__run, the host standalone OpenAI search service; its exec documentation lists the commands (search_query, open, find and others). There is no top-level web_run tool. '
     : 'Web search is the web_run tool, the host standalone OpenAI search service.';
+  const powershell=(body.tools??[]).some(usesPowerShell);
   const tools=exec?search+'The exec tool accepts JavaScript in its input property.'+execOnlyNote(exec):search;
   // The desktop's base prompt is written for Codex. Its first line names the
   // selected model, but its personality section opens "As Codex, you are".
@@ -488,7 +500,7 @@ export function systemPrompt(body, {name, webSearch = false}) {
     .filter(x => x.trim()).join('\n\n').replace(/^You are Codex\b[^\n]*/, () => identity(name)).replaceAll('As Codex, you are', 'You are')
     .replace(/You are Claude [^,\n]{1,40}, running as the main assistant in ChatGPT Desktop\./g, () => `You are ${name}, running as the main assistant in ChatGPT Desktop.`);
   return [desktop,
-    [`You are ${name}, the main assistant. The chatgpt MCP tools are the tools of the host desktop runtime. Use their native schemas. The host executes them and applies its permissions.`, tools, 'image_gen is not available to Claude.', CWD_NOTE, HOST_POLICY_NOTE, TOOL_HABITS_NOTE, scheduleNote(body,exec), COMMON_NOTE, DEVELOPER_NOTE].filter(Boolean).join(' ')].filter(Boolean).join('\n\n');
+    [`You are ${name}, the main assistant. The chatgpt MCP tools are the tools of the host desktop runtime. Use their native schemas. The host executes them and applies its permissions.`, tools, 'image_gen is not available to Claude.', CWD_NOTE, ...(powershell?[HOST_POLICY_NOTE_WINDOWS,TOOL_HABITS_NOTE_WINDOWS]:[HOST_POLICY_NOTE,TOOL_HABITS_NOTE]), scheduleNote(body,exec), COMMON_NOTE, DEVELOPER_NOTE].filter(Boolean).join(' ')].filter(Boolean).join('\n\n');
 }
 
 // Given the whole input (prefix), the leading developer messages are the
