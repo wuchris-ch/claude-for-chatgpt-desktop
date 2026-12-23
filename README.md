@@ -1,19 +1,21 @@
 # Claude for ChatGPT Desktop
 
-**Claude in the ChatGPT desktop app's model picker, right next to GPT.** For macOS.
+**Claude in the ChatGPT desktop app's model picker, right next to GPT.** For macOS and Windows.
 
 ![Recording of the ChatGPT desktop app: choosing Claude Opus 5.6 in the model picker, Claude fixing a failing test, answering a message sent while it works and checking the page in the in-app browser, then GPT-6 Sol answering in the same chat](docs/demo.gif)
 
 - **Pick Claude Fable, Opus, Sonnet or Haiku** in any chat.
 - **Claude uses the app's own tools:** the in-app browser, computer control, terminal, file edits and plugins.
 - **Switch between Claude and GPT** in the same chat.
-- **Runs on your own Claude Code login.** GPT keeps its own login and features; its requests pass through the bridge on your Mac.
+- **Runs on your own Claude Code login.** GPT keeps its own login and features; its requests pass through the bridge on your computer.
 
 The full recording, 58 seconds: [docs/demo.mp4](docs/demo.mp4)
 
 > Unofficial. Not affiliated with Anthropic or OpenAI. Usage counts against your Claude plan, like any Claude Code session ([Anthropic's notes](https://code.claude.com/docs/en/legal-and-compliance)).
 
-## Install
+## Install on a Mac
+
+On Windows, see [Install on Windows](#install-on-windows).
 
 **You need**
 
@@ -78,6 +80,56 @@ ChatGPT's updater closes every ChatGPT window and reopens only the normal one. T
 
 </details>
 
+## Install on Windows
+
+**You need**
+
+- Windows 11
+- the [ChatGPT desktop app](https://chatgpt.com/download), opened once and signed in
+- [Claude Code](https://code.claude.com/docs/en/setup) for Windows, signed in (run `claude` once). The installer offers to install it
+
+**Run** in PowerShell, without administrator rights:
+
+```powershell
+irm https://raw.githubusercontent.com/wuchris-ch/claude-for-chatgpt-desktop/main/install.ps1 | iex
+```
+
+**Then** pick a Claude model in ChatGPT. The installer offers to restart ChatGPT for you.
+
+- **Update:** run the same command again. If the new version does not start, the one before keeps running.
+- **Remove:**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude-for-chatgpt-desktop\uninstall.ps1"
+```
+
+Uninstalling needs neither Node.js nor a working bridge. Add `-SettingOnly` to only point ChatGPT back at OpenAI, or `-DeleteData` to also delete the logs, session records and backups.
+
+<details>
+<summary>What the Windows installer does</summary>
+
+1. Checks for the ChatGPT app, Claude Code and Node.js 24 or later. If Node.js is missing, it offers to put a private copy in its own folder, checked against the checksum on nodejs.org.
+2. Copies the bridge to `%USERPROFILE%\.claude-for-chatgpt-desktop`, one folder per version.
+3. Adds a Scheduled Task for your account that starts the bridge when you sign in, with no window, and starts it again if it stops. The bridge listens only on 127.0.0.1.
+4. Backs up your ChatGPT settings and adds one setting, `openai_base_url`.
+5. Offers to restart ChatGPT.
+
+To read it before running it, clone the repository and run `powershell -ExecutionPolicy Bypass -File install.ps1`.
+
+</details>
+
+<details>
+<summary>Limits and options on Windows</summary>
+
+- **Picker only.** The separate Claude-only window (`--window`) and the Python commands under Configuration are for the Mac.
+- **No WSL.** If ChatGPT is set to run its agent inside WSL, the installer stops and says so.
+- **GPT needs the bridge** while the setting is on, as on a Mac. If the bridge stops, Windows starts it again within about a minute. The uninstall command always gets GPT back.
+- **API key instead of your Claude login:** set `$env:CLAUDE_BRIDGE_INSTALL_AUTH = 'api-key'` and `$env:ANTHROPIC_API_KEY`, then run the install command. `'claude-login'` switches back.
+- **Your own models file:** set `$env:CLAUDE_BRIDGE_MODELS` to its path, then run the install command.
+- **Tested with** Windows 11 Pro (build 26300), ChatGPT 26.1218.5643 (Codex runtime 0.180.0-alpha.5), Claude Code 2.1.356 and Node.js 26.15. [VERIFICATION.md](VERIFICATION.md) lists what was and was not tested.
+
+</details>
+
 ## Features
 
 **Works like GPT does in the app**
@@ -107,13 +159,13 @@ ChatGPT's updater closes every ChatGPT window and reopens only the normal one. T
 
 **Tested**
 
-- 381 automated tests, including property tests that run every `config.toml` editor on thousands of generated files. Live checks run real Claude Code, real GPT and the app's own runtime together, and version 0.3.35 was also driven in the real app window. The measurements behind each choice are in [VERIFICATION.md](VERIFICATION.md).
+- More than 380 automated tests, including property tests that run every `config.toml` editor on thousands of generated files. Live checks run real Claude Code, real GPT and the app's own runtime together, and version 0.3.35 was also driven in the real app window. The measurements behind each choice are in [VERIFICATION.md](VERIFICATION.md).
 
 ## Limits
 
-- **macOS only.** Tested with ChatGPT 26.1215.61830 (Codex runtime 0.179.0), Claude Code 2.1.354 and Node.js 24.21. A later app or Claude Code release can need an update here.
+- **macOS and Windows.** Windows has the picker only (see [Install on Windows](#install-on-windows)). On macOS, tested with ChatGPT 26.1215.61830 (Codex runtime 0.179.0), Claude Code 2.1.354 and Node.js 24.21. A later app or Claude Code release can need an update here.
 - **Local tasks only.** Cloud tasks and other OpenAI-hosted features stay with GPT. Voice conversations run on OpenAI's voice model, which hands tasks to the selected Claude model. Other tools that run on OpenAI's servers are left out of Claude's tools.
-- **GPT goes through the bridge in picker mode.** If the service stops, GPT requests fail until macOS restarts it or you uninstall. The setting is in the shared `~/.codex/config.toml`, so the Codex CLI and IDE extension also go through the bridge. The uninstall command works even when the service or its folder is gone. Picker mode needs a ChatGPT sign-in, doesn't use proxy settings, and isn't meant for ChatGPT workspaces with data-residency routing.
+- **GPT goes through the bridge in picker mode.** If the service stops, GPT requests fail until the system restarts it or you uninstall. The setting is in the shared `~/.codex/config.toml`, so the Codex CLI and IDE extension also go through the bridge. The uninstall command works even when the service or its folder is gone. Picker mode needs a ChatGPT sign-in, doesn't use proxy settings, and isn't meant for ChatGPT workspaces with data-residency routing.
 - **GPT's summaries are encrypted for GPT.** If a chat that GPT compacted switches to Claude, Claude gets the messages after the summary and a note that it's unavailable.
 - **Helper agents** whose model family differs from their parent's are untested.
 - **Some request options are refused** with an error instead of being ignored: forced tool choice, output-token caps and non-JSON text formats.
@@ -133,7 +185,7 @@ flowchart LR
         Picker["<b>Model picker</b><br/>GPT and Claude models"]
         Tools["<b>The app's tools</b><br/>computer use, in-app browser,<br/>terminal, plugins"]
     end
-    Bridge["<b>Bridge</b><br/>127.0.0.1 on your Mac"]
+    Bridge["<b>Bridge</b><br/>127.0.0.1 on your computer"]
     OpenAI["<b>OpenAI</b><br/>with the app's own login"]
     Claude["<b>Claude Code</b><br/>one resumed session per chat"]
     Picker -->|"model request"| Bridge
@@ -176,7 +228,7 @@ The bridge runs the official, unmodified Claude Code CLI (`claude -p`) with your
 <details>
 <summary>Does it change anything for GPT?</summary>
 
-In picker mode, GPT requests pass through the bridge on your Mac and go on to OpenAI as the app sent them, with the app's own login, WebSocket connection and compaction. Picker mode changes one setting, `openai_base_url`, and `--uninstall` takes it back out. In a chat where Claude also answered, the bridge drops Claude's item ids before relaying, because OpenAI rejects ids it didn't create.
+In picker mode, GPT requests pass through the bridge on your computer and go on to OpenAI as the app sent them, with the app's own login, WebSocket connection and compaction. Picker mode changes one setting, `openai_base_url`, and `--uninstall` takes it back out. In a chat where Claude also answered, the bridge drops Claude's item ids before relaying, because OpenAI rejects ids it didn't create.
 
 </details>
 
@@ -220,6 +272,7 @@ Reopen ChatGPT after either change.
 
 - Each `claude_model` is passed to `claude --model`.
 - The aliases `fable`, `opus`, `sonnet` and `haiku` follow Claude Code to new releases. With Claude Code 2.1.354, on December 22, 2026, they started `claude-fable-5-2`, `claude-opus-5-6`, `claude-sonnet-5-6` and `claude-haiku-5-5`. Earlier Claude Code releases start Opus 5.5 and Sonnet 5.5.
+- Claude Opus 5.5 also has an entry of its own, pinned to `claude-opus-5-5`, for people who want to stay on it.
 - An alias entry is named after the version Claude Code last started for it, so Claude Opus 5.5 becomes Claude Opus 5.6 after the first chat on the new release. Updating Claude Code is enough, and the bridge does not need a restart.
 - A chat keeps the model name it started with in its first prompt line, after a switch to another Claude model or a new release. The bridge writes the name of the model that runs into that line.
 - The bridge checks the model Claude Code actually starts. An alias accepts any version of its family; a full model id must match exactly.
@@ -306,7 +359,9 @@ Set `CLAUDE_BRIDGE_RUNTIME` to keep everything in another folder.
 
 ## Files
 
-Everything lives in `~/Library/Application Support/Claude for ChatGPT Desktop/`:
+On Windows, everything lives in `%USERPROFILE%\.claude-for-chatgpt-desktop`: `releases` holds the bridge, and `logs`, `sessions`, `backups`, the keys and `launch.json` are as below.
+
+On a Mac, everything lives in `~/Library/Application Support/Claude for ChatGPT Desktop/`:
 
 | Path | Contents |
 |---|---|
@@ -324,12 +379,14 @@ Claude Code keeps its own transcripts of these chats in `~/.claude/projects/`, i
 
 ## Security and privacy
 
-- **Local only.** The bridge listens only on 127.0.0.1, requires a random local key, and refuses requests from browsers. The keys are kept in owner-only files, never on a command line. Picker mode makes `config.toml` owner-only while its setting holds the key, and restores the file's mode when turned off.
+- **Local only.** The bridge listens only on 127.0.0.1, requires a random local key, and refuses requests from browsers. The keys are kept in files only your account can open, never on a command line. Picker mode makes `config.toml` owner-only while its setting holds the key, and restores the file's mode when turned off.
 - **Separate logins.** Claude Code manages its own login. The app's ChatGPT credentials never reach Claude. In picker mode the bridge passes them, with the rest of each GPT request, only to OpenAI at `chatgpt.com`.
 - **No content in logs.** Logs hold request, model, tool-name and lifecycle metadata, plus the last lines of Claude Code's error output when a turn fails. They never contain prompts, tool arguments, tool results, tokens or keys.
 - **One setting changed.** Apart from the one setting picker mode adds, your usual ChatGPT profile in `~/.codex` is only read, to copy its settings and plugins into the separate window's profile.
 
 ## Uninstall
+
+On Windows, use the remove command under [Install on Windows](#install-on-windows). On a Mac:
 
 ```sh
 curl -fsSL \
@@ -366,7 +423,7 @@ A chat where Claude answered may not continue on GPT once the bridge is removed,
 ## Development
 
 ```sh
-npm test               # 381 tests with stand-ins for Claude Code and OpenAI
+npm test               # more than 380 tests with stand-ins for Claude Code and OpenAI (on Windows: npm run test:node)
 node e2e/live.mjs      # 33 short checks with real Claude Code
 node e2e/app-runtime.mjs   # the app's own runtime against this bridge, with a placeholder login
 node e2e/picker-live.mjs --use-my-chatgpt-login   # picker mode with real GPT and Claude in one chat, on your own plans

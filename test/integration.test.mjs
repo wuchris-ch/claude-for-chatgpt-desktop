@@ -784,6 +784,11 @@ test('login mode runs the plain Claude Code login: inherited keys, tokens and en
  assert.equal(logs.find(x=>x.event==='claude_start').auth,'claude_login');
  assert.equal(JSON.stringify(logs).includes('fixture-inherited'),false);
 });
+test('with a proxy set, Claude Code still reaches the bridge directly',async t=>{
+ withEnv(t,{HTTPS_PROXY:'http://proxy.invalid:8080',NO_PROXY:'fixture.internal, 10.0.0.1'});
+ const {post}=await setup(t);
+ assert.deepEqual(await probe(post,'proxy-probe'),{proxy:'http://proxy.invalid:8080',direct:'fixture.internal,10.0.0.1,127.0.0.1,localhost'});
+});
 test('API key mode gives Claude Code only the configured key and never logs it',async t=>{
  withEnv(t,{ANTHROPIC_API_KEY:'fixture-inherited-key',CLAUDE_CODE_OAUTH_TOKEN:'fixture-inherited-oauth',ANTHROPIC_BASE_URL:'http://fixture.invalid'});
  const {post,logs}=await setup(t,{auth:{mode:'api_key',apiKey:()=>'fixture-api-key'}});

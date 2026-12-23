@@ -107,6 +107,12 @@ export const planBlockedUntil=(bridge,model)=>Math.max(bridge.planBlocks?.get('*
 function claudeEnv(bridge,pinned,follow=null) {
   const env={...process.env};
   for(const given of Object.keys(env)){const name=host.envName(given);if((name.startsWith('ANTHROPIC_')||name.startsWith('CLAUDE_')||name.startsWith('CODEX_'))&&!KEEP_ENV.has(name))delete env[given];}
+  // Claude Code reaches the bridge's tools at 127.0.0.1. With a proxy set and
+  // no exception for that address, it would ask the proxy for them.
+  const names=Object.keys(env).filter(name=>name.toUpperCase()==='NO_PROXY');
+  const direct=[...new Set([...names.flatMap(name=>env[name].split(/[\s,]+/)),'127.0.0.1','localhost'])].filter(Boolean).join(',');
+  for(const name of names)delete env[name];
+  env.NO_PROXY=direct;if(process.platform!=='win32')env.no_proxy=direct;
   if(pinned)Object.assign(env,{ANTHROPIC_DEFAULT_FABLE_MODEL:pinned,ANTHROPIC_DEFAULT_OPUS_MODEL:pinned,ANTHROPIC_DEFAULT_SONNET_MODEL:pinned,ANTHROPIC_DEFAULT_HAIKU_MODEL:pinned,CLAUDE_CODE_SUBAGENT_MODEL:pinned});
   if(follow)delete env[`ANTHROPIC_DEFAULT_${follow.toUpperCase()}_MODEL`];
   Object.assign(env,{CLAUDE_CODE_DISABLE_AUTO_MEMORY:'1',DISABLE_AUTOUPDATER:'1',

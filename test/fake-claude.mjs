@@ -184,6 +184,7 @@ input.on('line',async line=>{
   send({type:'result',is_error:false,modelUsage:{[model]:{inputTokens:2*turns,outputTokens:4*turns,cacheReadInputTokens:42337*turns,cacheCreationInputTokens:646*turns,contextWindow:1000000}},permission_denials:[]});return;
  }
  if(request.includes('args-probe')){text('ARGS '+JSON.stringify({model,effort:process.argv.includes('--effort')?arg('--effort'):null,resume:process.argv.includes('--resume')?arg('--resume'):null,session:process.argv.includes('--session-id')?arg('--session-id'):null,prompt:fs.readFileSync(arg('--system-prompt-file'),'utf8').slice(0,40),slashCommands:!process.argv.includes('--disable-slash-commands')}));return;}
+ if(request.includes('proxy-probe')){text('PROXY '+JSON.stringify({proxy:process.env.HTTPS_PROXY??null,direct:process.env.NO_PROXY??null}));return;}
  if(request.includes('auth-probe')){text('AUTH '+JSON.stringify({key:process.env.ANTHROPIC_API_KEY??null,oauth:process.env.CLAUDE_CODE_OAUTH_TOKEN??null,base:process.env.ANTHROPIC_BASE_URL??null,configDir:process.env.CLAUDE_CONFIG_DIR??null}));return;}
  if(request.includes('model-probe')){
   const prompt=fs.readFileSync(arg('--system-prompt-file'),'utf8');

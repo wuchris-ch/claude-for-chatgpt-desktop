@@ -4,6 +4,29 @@ This file records how the bridge was tested and what was measured. The fixture t
 
 Development versions 0.2.0 to 0.2.22 served Claude Opus 5.5 only, in a separate window, so the measurements in the later sections were made on Opus. Version 0.3.0 added Sonnet and Haiku, model selection, API key mode, opt-in web search and picker mode. Version 0.3.1 added Fable and names that carry the model version. Version 0.3.3 moved Haiku to 5.5 and added the one-line installer. Version 0.3.5 brought seven fixes from the separate-window bridge, 0.3.6 fixes found in a review of picker mode, 0.3.7 fixes from an adversarial review of the whole project, 0.3.8 fixes from reviews that drove the app's own runtime, plus resuming instead of rebuilding, and 0.3.9 web search in the picker. Version 0.3.13 moves the separate window's new chats to the app's own provider, 0.3.14 updates dependencies, 0.3.15 brings fixes from a verification pass of the whole project, 0.3.16 reads chats with hundreds of megabytes of screenshots, 0.3.17 trims the screenshots a compaction keeps, 0.3.18 counts images at the size Claude Code sends, 0.3.19 moves the separate window's earlier chats to its provider, 0.3.20 has Claude answer a mid-turn question when it arrives, 0.3.21 shows the progress Claude writes in its thinking, 0.3.22 marks the messages a compaction kept between turns as earlier turns, 0.3.23 compacts idle chats before the prompt cache expires, 0.3.24 tells Claude that the app folds its progress notes when a turn ends, 0.3.25 starts Claude Fable 5.2, 0.3.26 starts a turn again when a message arrives before Claude's first word, 0.3.27 runs chat titles on Haiku, 0.3.28 ends a flagged message with a plain note instead of a retry on an older model, 0.3.29 copies the most capable GPT entry for the Claude models and sends every message to Claude Code as written, and 0.3.35 brings the separate-window bridge's fixes since November 24 and what a full pass on real GPT and Claude found. The newest checks come first.
 
+## Windows, checked December 22, 2026
+
+Checked with Windows 11 Pro (build 26300), ChatGPT 26.1218.5643 (Codex runtime 0.180.0-alpha.5), Claude Code 2.1.356 (native install) and Node.js 26.15.
+
+| Check | What was real | Result |
+|---|---|---|
+| `npm run test:node` | Neither Claude Code nor OpenAI | 301 pass. The tests for the separate window and for Unix signals are skipped on Windows |
+| `test/windows-install.test.mjs` with `WINDOWS_INSTALL_TEST=1` | Scheduled Task, service, installer and uninstaller, in a folder with a space and an accent in its name | Install, update, an update that cannot start, and uninstall pass. `config.toml` came back byte for byte |
+| `e2e/picker-live.mjs` | The app's runtime, GPT and Claude Code, on the real logins | All pass: switching both ways, tool calls, compaction on each side, Stop then continue, a message sent while Claude works, images, web search, image generation, and an idle chat |
+| Every Claude entry | The app's runtime and the installed service | Fable 5.2, Opus 5.6, Opus 5.5, Sonnet 5.6 and Haiku 5.5 answered, and so did GPT |
+| The app window | Everything | One chat went from Claude Opus 5.6 to GPT, and both answered |
+| Failures | A temporary bridge | See below |
+
+**Failures.** A bridge killed in the middle of a reply was back in about 2 seconds, and the app asked again and got the reply. With Claude signed out the chat says to run `/login`. With Claude Code missing, GPT keeps working and a Claude chat says what to install. With no internet the bridge stays up. With its port taken the installer picks the next free one.
+
+**Found in this pass**
+
+- **Windows ends a process at once, whatever signal is named.** Claude Code then loses the end of its session. The bridge now sends Claude Code an interrupt message and closes its input, and ends the process tree only if that does not work. The service stops through a local request that needs the bridge's token.
+- **Claude wrote Unix commands.** The app runs PowerShell on Windows, so Claude's tool notes there describe PowerShell, including that the app refuses `Remove-Item -Recurse -Force`.
+- **A proxy setting cut Claude off from its tools.** With `HTTPS_PROXY` set and no exception for 127.0.0.1, Claude Code asked the proxy for the bridge's tools. The bridge now adds that exception, on both systems.
+
+**Not tested:** a clean Windows account or PC, a restart of the PC, sleep and wake, a plan limit, an update of the ChatGPT app while the bridge runs, the in-app browser and Stop by hand in the app window, WSL, the private Node.js download, and API key mode with a real key. The Python tests cover the Mac installer and are not run on Windows.
+
 ## Release 0.3.35, checked December 22, 2026
 
 Checked with ChatGPT 26.1215.61830 (Codex runtime 0.179.0), Claude Code 2.1.354 and Node.js 24.21 on macOS. Claude Code started `claude-fable-5-2`, `claude-opus-5-6`, `claude-sonnet-5-6` and `claude-haiku-5-5`.

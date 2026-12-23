@@ -34,12 +34,23 @@ function Remove-Setting([string]$Text) {
   $Text = [regex]::Replace($Text, "(?m)^[ \t]*$ours", '')
   return [regex]::Replace($Text, "(?m)^$comment", '')
 }
-# A Claude model the app saved as the default would make new chats fail.
-function Remove-ClaudeDefault([string]$Text) {
-  $table = [regex]::Match($Text, '(?m)^[ \t]*\[')
-  $end = if ($table.Success) { $table.Index } else { $Text.Length }
-  $root = [regex]::Replace($Text.Substring(0, $end), '(?m)^[ \t]*model[ \t]*=[ \t]*"claude-[^"\r\n]*"[^\n]*(?:\n|\z)', '')
-  return $root + $Text.Substring($end)
+# A Claude model the app saved as the default would make new chats fail. The
+# default model and effort from before the install come back in its place.
+function Get-RootEnd([string]$Text) { $table = [regex]::Match($Text, '(?m)^[ \t]*\['); if ($table.Success) { $table.Index } else { $Text.Length } }
+function Get-RootLine([string]$Text, [string]$Name) { [regex]::Match($Text.Substring(0, (Get-RootEnd $Text)), "(?m)(?<=^\uFEFF?[ \t]*)$Name[ \t]*=[^\n]*(?:\n|\z)") }
+function Reset-ClaudeDefault([string]$Text, [string]$Before) {
+  $claude = 'model[ \t]*=[ \t]*"claude-'
+  if ((Get-RootLine $Text 'model').Value -notmatch "^$claude") { return $Text }
+  $names = if ($Before) { 'model', 'model_reasoning_effort' } else { , 'model' }
+  foreach ($name in $names) {
+    $line = Get-RootLine $Text $name
+    if (-not $line.Success) { continue }
+    $old = if ($Before) { (Get-RootLine $Before $name).Value } else { '' }
+    if ($old -match "^$claude") { $old = '' }
+    if ($old -and -not $old.EndsWith("`n")) { $old += "`n" }
+    $Text = $Text.Substring(0, $line.Index) + $old + $Text.Substring($line.Index + $line.Length)
+  }
+  return $Text
 }
 
 $config = Join-Path $CodexHome 'config.toml'
@@ -51,9 +62,11 @@ if (Test-Path -LiteralPath $config) {
   $saved = if ($state.backup) { Join-Path $state.backup 'config.toml' }
   if ($saved -and (Test-Path -LiteralPath $saved) -and (Get-Sha $bytes) -eq $state.config_sha_after) { $new = [IO.File]::ReadAllBytes($saved); $how = 'exactly as it was before the install' }
   else { $new = $utf8.GetBytes((Remove-Setting $utf8.GetString($bytes))); $how = 'keeping your later changes' }
-  $new = $utf8.GetBytes((Remove-ClaudeDefault $utf8.GetString($new)))
+  $before = if ($saved -and (Test-Path -LiteralPath $saved)) { $utf8.GetString([IO.File]::ReadAllBytes($saved)) } else { '' }
+  $new = $utf8.GetBytes((Reset-ClaudeDefault $utf8.GetString($new) $before))
   if ((Get-Sha $new) -ne (Get-Sha $bytes)) {
-    Write-Whole $config $new
+    # There was no config.toml before the install.
+    if ($new.Length -eq 0 -and $state -and -not $state.config_existed) { [IO.File]::Delete($config) } else { Write-Whole $config $new }
     Write-Host "ChatGPT talks to OpenAI directly again. config.toml was put back, $how."
     $changed = $true
   }

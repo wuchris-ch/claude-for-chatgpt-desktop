@@ -99,6 +99,10 @@ test('uninstall.ps1 puts the file back without Node or the bridge',{skip:!window
     assert.equal(fs.readFileSync(p.config,'utf8'),text,name);
     assert.equal(fs.existsSync(path.join(p.runtime,'picker.json')),false);
   }
+  // The app saved a Claude model as the default since.
+  {const before='\ufeffmodel = "gpt-6"\r\nmodel_reasoning_effort = "low"\r\n\r\n[t]\r\nmodel = "claude-x"\r\n';const p=profile(t,before);p.on();
+   fs.writeFileSync(p.config,fs.readFileSync(p.config,'utf8').replace('"gpt-6"','"claude-opus"').replace('"low"','"max"'));restore(p);assert.equal(fs.readFileSync(p.config,'utf8'),before);}
+  {const p=profile(t,null);p.on();restore(p);assert.equal(fs.existsSync(p.config),false);}
   // Changed since, with the bridge's folder gone.
   const p=profile(t,new Map(cases).get('multi-line values'));p.on();
   fs.appendFileSync(p.config,'\n[new]\nc = 3\n');fs.rmSync(p.runtime,{recursive:true});
