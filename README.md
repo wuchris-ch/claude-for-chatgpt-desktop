@@ -18,19 +18,34 @@ The full recording, 58 seconds: [docs/demo.mp4](docs/demo.mp4)
 
 ### Can this get my Claude account banned?
 
-The bridge runs the official, unmodified Claude Code (`claude -p`) with your own login. It never reads, copies or forwards your Claude credentials. Anthropic says you can still use `claude -p` and third-party apps with your plan's usage limits ([update of October 7, 2026](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)). For heavy use, switch to an Anthropic API key (see "Claude login or API key" under [Configuration](#configuration)).
+**Anthropic currently allows this kind of use.** It says you can use `claude -p` and third-party apps within your plan's limits ([update of October 7, 2026](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)).
+
+- The bridge runs the official, unmodified Claude Code with your own login.
+- It never reads, copies or forwards your Claude credentials.
+- For heavy use, switch to an Anthropic API key (see "Claude login or API key" under [Configuration](#configuration)).
 
 ### Does it change anything for GPT?
 
-GPT keeps its own login, features and compaction. Its requests pass through the bridge on your computer and go on to OpenAI as the app sent them. If the bridge stops, GPT stops too until it is back, usually within a minute. The app itself is not modified. Installing backs up its settings and adds one, `openai_base_url`, and uninstalling takes it back out.
+**GPT works as before, but its requests pass through the bridge on your computer.**
+
+- GPT keeps its own login, features and compaction.
+- If the bridge stops, GPT stops too until it is back, usually within a minute.
+- The app is not modified. The installer backs up your settings and adds one, `openai_base_url`. Uninstalling removes it.
 
 ### Why not just use Claude Code or the Claude app?
 
-This gives Claude the ChatGPT app's tools and interface: the in-app browser, computer control, plugins and connectors, approvals and tool cards. You can also switch between Claude and GPT in the same chat.
+**This gives Claude the ChatGPT app's tools,** and lets you switch between Claude and GPT in the same chat. The tools include the in-app browser, computer control, plugins and connectors.
 
 ### Why not just ask Claude or Codex to build one?
 
-You can, and a basic bridge works in an afternoon. The hard part is the long tail that only shows up in daily use: keeping Claude's prompt cache warm (97 to 98% of input from the cache), compaction that doesn't resend the whole chat, Stop and resume without losing tool results, screenshots that push a long chat past the size limit, and GPT chats that keep working after Claude has answered in them. Its separate-window form has been used daily for over two weeks, and [VERIFICATION.md](VERIFICATION.md) lists each problem found, its fix and the test that covers it.
+**You can, and a basic bridge takes an afternoon.** The hard part is what only shows up in daily use:
+
+- keeping long chats cheap (97 to 98% of input comes from Claude's prompt cache)
+- Stop, then continue, without losing work
+- long chats full of screenshots
+- GPT chats that keep working after Claude has answered in them
+
+[VERIFICATION.md](VERIFICATION.md) lists each problem found, its fix and how it was checked.
 
 ## Install on a Mac
 
