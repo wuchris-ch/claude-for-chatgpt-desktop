@@ -8,7 +8,7 @@ import {randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {findClaude} from '../../src/platform/find-claude.mjs';
 import {isPrivate, makePrivate, readJson, readOr, writeAtomic} from './files.mjs';
-import {pickerOn, pickerStatus} from './picker.mjs';
+import {pickerCheck, pickerOn, pickerStatus} from './picker.mjs';
 import {FIRST_PORT, pickPort} from './port.mjs';
 import {takeLock} from './service.mjs';
 import {defaultRuntime, endProcesses, pauseTask, registerTask, removeTask, startTask, taskName, taskState} from './task.mjs';
@@ -99,6 +99,7 @@ export async function install({root=ROOT,runtime=defaultRuntime(),codex=process.
   const launchFile=path.join(runtime,'launch.json'),before=readOr(launchFile),previous=before?JSON.parse(before.toString()):null;
   const auth=env.CLAUDE_BRIDGE_INSTALL_AUTH==='api-key'?'api_key':env.CLAUDE_BRIDGE_INSTALL_AUTH==='claude-login'?'claude_login':previous?.auth??'claude_login';
   if(!claude)try{claude=findClaude();}catch{throw new Stop('Claude Code is not installed. Install it with: irm https://claude.ai/install.ps1 | iex\nThen run claude once to sign in, and run this again.');}
+  try{pickerCheck({codex});}catch(error){throw new Stop(error.message);}
   if(auth==='claude_login'&&!signedIn(claude))throw new Stop('Claude Code is not signed in. Run claude once and sign in, then run this again.');
 
   makePrivate(runtime);
@@ -138,7 +139,15 @@ export async function install({root=ROOT,runtime=defaultRuntime(),codex=process.
       throw new Stop(`Version ${version} did not start, so ${previous.version??'the version before'} is running again.\n`+error.message);
     }
     const wasOn=pickerStatus({codex});
-    const picker=pickerOn({codex,runtime,port,key});
+    let picker;
+    try{picker=pickerOn({codex,runtime,port,key});}
+    catch(error) {
+      // GPT needs the bridge only while the setting is on.
+      if(wasOn||previous)throw new Stop('The bridge is running, but its setting could not be added to config.toml. Run this again.\n'+error.message);
+      await stopBridge(runtime,port,token).catch(()=>{});
+      removeTask(runtime);fs.rmSync(launchFile,{force:true});
+      throw new Stop('The setting could not be added to config.toml, so the bridge was removed again.\n'+error.message);
+    }
     for(const name of fs.readdirSync(path.join(runtime,'releases'))) {
       const old=path.join(runtime,'releases',name);
       if(old!==app&&old!==previous?.app)try{fs.rmSync(old,{recursive:true,force:true,maxRetries:3});}catch{}

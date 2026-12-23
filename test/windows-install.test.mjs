@@ -31,6 +31,17 @@ test('install, update, a failed update and uninstall',{timeout:150000},async t=>
   await assert.rejects(run(),/Open the ChatGPT app once/);
   fs.writeFileSync(path.join(codex,'models_cache.json'),'{"models":[]}');
 
+  // Settings the picker cannot work with stop the install before it changes anything.
+  for(const [text,reason] of [['openai_base_url = "http://127.0.0.1:9/v1"\n',/already sets openai_base_url/],['model_provider = "azure"\n',/uses the model provider azure/]]) {
+    fs.writeFileSync(config,text);await assert.rejects(run(),reason);
+    assert.deepEqual([fs.readFileSync(config,'utf8'),taskState(runtime),fs.existsSync(path.join(runtime,'launch.json'))],[text,'missing',false]);
+  }
+  // A config.toml that cannot be written takes the new service out again.
+  fs.writeFileSync(config,original);fs.mkdirSync(config+'.bridge-tmp');
+  await assert.rejects(run(),/so the bridge was removed again/);
+  assert.deepEqual([fs.readFileSync(config,'utf8'),taskState(runtime),fs.existsSync(path.join(runtime,'launch.json'))],[original,'missing',false]);
+  fs.rmdirSync(config+'.bridge-tmp');
+
   const first=await run();const token=fs.readFileSync(path.join(runtime,'token'),'utf8');const app=()=>JSON.parse(fs.readFileSync(path.join(runtime,'launch.json'),'utf8')).app;
   assert.deepEqual([first.updated,first.restart,taskState(runtime)],[false,true,'Running']);assert.ok((await health(first.port,token)).picker);
   assert.match(fs.readFileSync(config,'utf8'),new RegExp(`127\\.0\\.0\\.1:${first.port}/g/`));

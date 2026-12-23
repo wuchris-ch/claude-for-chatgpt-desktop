@@ -40,6 +40,12 @@ export function pickerOn({codex,runtime,port,key}) {
   return {changed:true,config,backup};
 }
 
+// Throws what pickerOn would refuse, before the installer changes anything.
+export function pickerCheck({codex}) {
+  const text=decodeConfig(readOr(path.join(codex,'config.toml'))??Buffer.alloc(0));
+  if(!isSet(text))addSetting(text,gatewayUrl(1,'check'));
+}
+
 export function pickerOff({codex,runtime}) {
   const state=readJson(stateFile(runtime));
   if(state?.codex_home)codex=state.codex_home;

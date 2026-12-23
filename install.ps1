@@ -51,6 +51,15 @@ function Install-ClaudeForChatGPT {
     $claude = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
     if (-not (Test-Path -LiteralPath $claude)) { throw 'Claude Code did not install. Install it from https://code.claude.com/docs/en/setup, then run this again.' }
   }
+  # The bridge relies on what Claude Code does since 2.1.321. Opus 5.6 and
+  # Sonnet 5.6 need 2.1.354; an older one runs the 5.5 models.
+  function Get-ClaudeVersion { try { [version][regex]::Match((& $claude --version | Out-String), '\d+\.\d+\.\d+').Value } catch { $null } }
+  $version = Get-ClaudeVersion
+  if ($version -and $version -lt [version]'2.1.354') {
+    if (Confirm-Step "Claude Code $version is installed. Update it, so Opus 5.6 and Sonnet 5.6 are available?") { try { & $claude update | Out-Host } catch {} }
+    $version = Get-ClaudeVersion
+    if ($version -and $version -lt [version]'2.1.321') { throw "Claude Code $version is too old for the bridge, which needs 2.1.321 or later. Update it with: claude update. Then run this again." }
+  }
   if ($env:CLAUDE_BRIDGE_INSTALL_AUTH -ne 'api-key') {
     $login = try { (& $claude auth status --json | Out-String) } catch { '' }
     if ($login -match '"loggedIn"\s*:\s*false') {

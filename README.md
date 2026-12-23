@@ -120,7 +120,7 @@ ChatGPT's updater closes every ChatGPT window and reopens only the normal one. T
 
 - Windows 11
 - the [ChatGPT desktop app](https://chatgpt.com/download), opened once and signed in
-- [Claude Code](https://code.claude.com/docs/en/setup) for Windows, signed in (run `claude` once). The installer offers to install it
+- [Claude Code](https://code.claude.com/docs/en/setup) for Windows, 2.1.321 or later, signed in (run `claude` once). Opus 5.6 and Sonnet 5.6 need 2.1.354. The installer offers to install or update it
 
 **Run** in PowerShell, without administrator rights:
 

@@ -16,8 +16,10 @@ Checked with Windows 11 Pro (build 26300), ChatGPT 26.1218.5643 (Codex runtime 0
 | Every Claude entry | The app's runtime and the installed service | Fable 5.2, Opus 5.6, Opus 5.5, Sonnet 5.6 and Haiku 5.5 answered, and so did GPT |
 | The app window | Everything | One chat went from Claude Opus 5.6 to GPT, and both answered |
 | Failures | A temporary bridge | See below |
+| A first install without Node.js | `install.ps1`, a new ChatGPT profile in a folder with spaces, GPT and Claude Code | The private Node.js 24.24 was downloaded and the bridge started. Haiku 5.5, Opus 5.6, Opus 5.5 and GPT answered and ran a command. An update and an uninstall followed, and `config.toml` came back byte for byte |
+| The same branch on macOS | `install.sh`, the service, the app's runtime, GPT and Claude Code | A first install, an update from 0.3.35, a killed bridge and an uninstall pass, and so do all 26 checks of `e2e/picker-live.mjs` |
 
-**Failures.** A bridge killed in the middle of a reply was back in about 2 seconds, and the app asked again and got the reply. With Claude signed out the chat says to run `/login`. With Claude Code missing, GPT keeps working and a Claude chat says what to install. With no internet the bridge stays up. With its port taken the installer picks the next free one.
+**Failures.** A bridge killed in the middle of a reply was back in about 2 seconds, and the app asked again and got the reply. With Claude signed out the chat says to run `/login`. With Claude Code missing, GPT keeps working and a Claude chat says what to install. With no internet the bridge stays up. With its port taken the installer picks the next free one. With the service and the bridge both killed, the Scheduled Task had them back in 35 seconds. In API key mode with a wrong key, a Claude chat says the key is invalid and GPT keeps working.
 
 **Found in this pass**
 
@@ -28,9 +30,11 @@ Checked with Windows 11 Pro (build 26300), ChatGPT 26.1218.5643 (Codex runtime 0
 - **The service depended on the PC's Node.js.** Removing Node.js, or a version manager moving it, would have ended the bridge. Each release now has its own copy of `node.exe`.
 - **UTF-8 files read as garbled text.** The app runs Windows PowerShell 5.1, where `Get-Content` turned `café` into `cafÃ©`. Claude's shell notes now say to add `-Encoding UTF8`.
 - **A visual named by a plain Windows path stayed text.** `C:\new\a.html` with single backslashes is not valid JSON, or is another path. The bridge now reads it as the path it is meant to be.
+- **A setting the picker cannot work with was found too late.** With an `openai_base_url` or another model provider already in `config.toml`, the installer showed the reason only after it had started the service, and left the service running. It now checks first and changes nothing. If the setting cannot be written at the end, a first install takes the service out again.
+- **An outdated Claude Code was accepted.** The installer now offers to update one older than 2.1.354 and refuses one older than 2.1.321, as on a Mac.
 - **Also checked, with nothing to fix:** `@C:\path` in a message does not pull the file in, a visual shows inline, and a 600 MB chat is answered.
 
-**Not tested:** a clean Windows account or PC, a restart of the PC, sleep and wake, a plan limit, an update of the ChatGPT app while the bridge runs, the in-app browser and Stop by hand in the app window, WSL, the private Node.js download, and API key mode with a real key. The Python tests cover the Mac installer and are not run on Windows.
+**Not tested:** a clean Windows account or PC, a restart of the PC, sleep and wake, a plan limit, an update of the ChatGPT app while the bridge runs, the in-app browser and Stop by hand in the app window, WSL, and API key mode with a real key. The Python tests cover the Mac installer and are not run on Windows.
 
 ## Release 0.3.35, checked December 22, 2026
 
