@@ -7,7 +7,7 @@ import {decodeConfig, readJson, readOr, sha, writeAtomic} from './files.mjs';
 
 const stateFile=runtime=>path.join(runtime,'picker.json');
 export function claudeSlugs(runtime) {
-  const slugs=new Set(['claude-fable','claude-opus','claude-sonnet','claude-haiku']);
+  const slugs=new Set(['claude-fable','claude-opus','claude-opus-5-5','claude-sonnet','claude-haiku']);
   try{const launch=readJson(path.join(runtime,'launch.json'));for(const m of readJson(launch.models_file??path.join(launch.app,'claude-models.json')).models)slugs.add(m.slug);}catch{}
   return slugs;
 }

@@ -102,11 +102,11 @@ test('the model list gains the Claude entries and keeps its cache validation',as
  const response=await fetch(base+'/models?client_version=9',{headers:app});
  const etag=response.headers.get('etag');assert.match(etag,/^W\/"models-1-claude-[0-9a-f]{10}"$/);
  const list=(await response.json()).models;
- assert.deepEqual(list.map(m=>m.slug),['gpt-plain','gpt-fixture','claude-fable','claude-opus','claude-sonnet','claude-haiku']);
+ assert.deepEqual(list.map(m=>m.slug),['gpt-plain','gpt-fixture','claude-fable','claude-opus','claude-opus-5-5','claude-sonnet','claude-haiku']);
  const opus=list[3];
  assert.deepEqual([opus.display_name,opus.priority,opus.context_window,opus.auto_compact_token_limit,opus.tool_mode],['Claude Opus 5.6',5,1000000,800000,'code_mode_only']);
  assert.match(opus.model_messages.instructions_template,/^You are Claude Opus 5\.6, running as the main assistant in ChatGPT Desktop\..*\nRules\.$/s);
- assert.deepEqual(list.slice(2).map(m=>m.display_name),['Claude Fable 5.2','Claude Opus 5.6','Claude Sonnet 5.6','Claude Haiku 5.5']);
+ assert.deepEqual(list.slice(2).map(m=>m.display_name),['Claude Fable 5.2','Claude Opus 5.6','Claude Opus 5.5','Claude Sonnet 5.6','Claude Haiku 5.5']);
  assert.equal(openai.seen.http[0].headers['accept-encoding'],'identity');
  const again=await fetch(base+'/models?client_version=9',{headers:{...app,'If-None-Match':etag}});
  assert.equal(again.status,304);assert.equal(again.headers.get('etag'),etag);

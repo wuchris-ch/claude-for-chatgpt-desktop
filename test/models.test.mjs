@@ -8,12 +8,13 @@ import {isTitleRequest, runModelFor, helperModelFor, isSafetyFlag, safetyFlagNot
 
 const entry=extra=>({slug:'m',claude_model:'opus',display_name:'Claude Opus',efforts:['low','medium','high'],context_window:1000000,...extra});
 
-test('the shipped catalog offers Fable, Opus, Sonnet and Haiku through Claude Code aliases',()=>{
+test('the shipped catalog offers Fable, Opus, Sonnet and Haiku through Claude Code aliases, and Opus 5.5 by its id',()=>{
  const models=loadModels();
  assert.equal(models.default,'claude-opus');
  assert.deepEqual(models.list.map(m=>[m.slug,m.claude_model,m.display_name,m.default_effort,m.context_window]),[
   ['claude-fable','fable','Claude Fable 5.2','high',1000000],
   ['claude-opus','opus','Claude Opus 5.6','medium',1000000],
+  ['claude-opus-5-5','claude-opus-5-5','Claude Opus 5.5','medium',1000000],
   ['claude-sonnet','sonnet','Claude Sonnet 5.6','medium',1000000],
   ['claude-haiku','haiku','Claude Haiku 5.5','medium',1000000]]);
  assert.equal(models.get('claude-fable').family,'fable');
@@ -97,7 +98,7 @@ test('an alias entry is named after the version Claude Code started; a pinned en
  const pinned=parseModels({models:[entry({claude_model:'claude-opus-5-6',display_name:'My Opus'})]}).get('m');
  assert.equal(labelFor(pinned,'claude-opus-5-6'),'My Opus');
  const models=loadModels();
- assert.deepEqual(labeled(models,new Map([['claude-opus','claude-opus-5-7']])).list.map(m=>m.display_name),['Claude Fable 5.2','Claude Opus 5.7','Claude Sonnet 5.6','Claude Haiku 5.5']);
+ assert.deepEqual(labeled(models,new Map([['claude-opus','claude-opus-5-7']])).list.map(m=>m.display_name),['Claude Fable 5.2','Claude Opus 5.7','Claude Opus 5.5','Claude Sonnet 5.6','Claude Haiku 5.5']);
  assert.equal(models.get('claude-opus').display_name,'Claude Opus 5.6');
 });
 test('effort defaults per model, and models without effort take none',()=>{
@@ -120,7 +121,7 @@ test('the bridge and the Python setup build the same catalog entries and names',
  const python=JSON.parse(execFileSync(process.platform==='win32'?'python':'python3',['-c',script,JSON.stringify(template),JSON.stringify(started)],{cwd:new URL('..',import.meta.url),encoding:'utf8'}));
  const node=catalogEntries(template,labeled(loadModels(),new Map(Object.entries(started))));
  assert.deepEqual(node,python);
- assert.deepEqual(node.map(m=>m.display_name),['Claude Fable 5.5','Claude Opus 5.6','Claude Sonnet 5.6','Claude Haiku 5']);
+ assert.deepEqual(node.map(m=>m.display_name),['Claude Fable 5.5','Claude Opus 5.6','Claude Opus 5.5','Claude Sonnet 5.6','Claude Haiku 5']);
  assert.match(node[0].model_messages.instructions_template,/^You are Claude Fable 5\.5, running as the main assistant/);
 });
 
