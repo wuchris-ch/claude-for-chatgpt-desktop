@@ -32,7 +32,7 @@ test('the goal tool note goes only with a goal continuation in code mode',()=>{
 test('a goal continuation turn calls update_goal from exec, not as a top-level tool',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bridge-goal-'));const logs=[];
   const bridge=await startBridge({stateDir:dir,token:'fixture-secret',port:0,claude:fixture,log:(event,data)=>logs.push({event,...data})});
-  t.after(async()=>{await bridge.close();fs.rmSync(dir,{recursive:true,force:true});});
+  t.after(async()=>{await bridge.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100});});
   const post=body=>fetch(bridge.url+'/v1/responses',{method:'POST',headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json','thread-id':'goal'},body:JSON.stringify(body)});
   const first={model:'claude-haiku',stream:true,tools:[exec()],instructions:'fixture',input:[user('<environment_context/>','e1'),user(GOAL,'g1')]};
   const a=output(await(await post(first)).text());

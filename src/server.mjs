@@ -1,6 +1,5 @@
 import http from 'node:http';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {timingSafeEqual, createHmac} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
@@ -12,6 +11,8 @@ import {createGateway, gatewayPath, BRIDGE_CHECKPOINT, GATEWAY_UPSTREAM} from '.
 import {digest, openCheckpoint, sealCheckpoint, checkpointText, validateRequestOptions, runModelFor, helperModelFor, isTitleRequest, outputSchema, ResponseStream, PREDICTION_SOURCE, SUGGESTIONS_SOURCE, predictionInput, isCheckpointCall} from './protocol.mjs';
 import {loadModels, effortFor, labelFor} from './models.mjs';
 import {parseJson, MAX_REQUEST_BYTES} from './large-json.mjs';
+import {host} from './platform/index.mjs';
+import {findClaude} from './platform/find-claude.mjs';
 import {windowWatcher, runLauncher, WINDOW_POLL_MS} from './window.mjs';
 const VERSION=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
 const TOO_LARGE='This chat is over 1 GiB with its images, more than the bridge reads. Continue in a new chat.';
@@ -39,16 +40,7 @@ export function keyedPath(pathname,key) {
 
 // CLAUDE_BIN wins; otherwise the first executable `claude` on PATH, then the
 // usual install locations, which a LaunchAgent's short PATH can miss.
-export const CLAUDE_FALLBACK_DIRS=[path.join(os.homedir(),'.local/bin'),'/opt/homebrew/bin','/usr/local/bin'];
-export function findClaude(env=process.env,fallbacks=CLAUDE_FALLBACK_DIRS) {
-  if(env.CLAUDE_BIN)return env.CLAUDE_BIN;
-  const dirs=[...(env.PATH??'').split(path.delimiter),...fallbacks];
-  for(const dir of dirs.filter(Boolean)) {
-    const file=path.join(dir,'claude');
-    try{fs.accessSync(file,fs.constants.X_OK);if(fs.statSync(file).isFile())return file;}catch{}
-  }
-  throw new Error('Claude Code was not found. Install it from https://code.claude.com/docs/en/setup or set CLAUDE_BIN to its path.');
-}
+export {findClaude};
 
 // A host tool call in a thread that is archived, deleted or left after a Stop
 // never returns. Claude Code waited on it until the bridge restarted, holding
@@ -186,7 +178,7 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
   bridge.modelStarted=(slug,id)=>{
     if(bridge.startedModels.get(slug)===id)return;
     bridge.startedModels.set(slug,id);
-    try{const temp=startedFile+'.tmp';fs.writeFileSync(temp,JSON.stringify(Object.fromEntries(bridge.startedModels),null,2),{mode:0o600});fs.renameSync(temp,startedFile);}
+    try{const temp=startedFile+'.tmp';fs.writeFileSync(temp,JSON.stringify(Object.fromEntries(bridge.startedModels),null,2),{mode:0o600});host.replaceFile(temp,startedFile);}
     catch(error){log('started_models_persist_error',{message:error.message});}
   };
   bridge.label=model=>labelFor(model,bridge.startedModels.get(model.slug));
@@ -298,7 +290,7 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
     bridge.log('request',{thread,model:model.slug,...(model!==asked?{[prediction?'prediction_for':suggesting?'suggestions_for':'title_for']:asked.slug}:{}),...(listed?{}:{helper_for:String(body.model).slice(0,64)}),source,request_kind:kind,picker:req.gateway??false,app_provider:!!req.appProvider,window:metadata.window_number,tools:body.tools?.length,items:body.input.length,...(body.__bridge_subagent?{subagent:true}:{})});
     if(!bridge.sessions.has(key))bridge.sessions.set(key,new Session(bridge,key));
     await bridge.sessions.get(key).accept(body,res,frames=>{
-      try{const temp=cacheFile+'.tmp';fs.writeFileSync(temp,sealCheckpoint(frames,token),{mode:0o600});fs.renameSync(temp,cacheFile);}
+      try{const temp=cacheFile+'.tmp';fs.writeFileSync(temp,sealCheckpoint(frames,token),{mode:0o600});host.replaceFile(temp,cacheFile);}
       catch(error){bridge.log('cache_persist_error',{message:error.message});}
     });
   }
@@ -337,6 +329,8 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
         if(!bridge.webSearch)return json(res,404,{error:{message:'Web search is turned off for this bridge. Run setup again with --web-search to turn it on.'}});
         return await search(req,res,{keyed:!!req.appProvider});
       }
+      // Only the token opens this, not the key in the app's own config.toml.
+      if(req.method==='POST'&&url.pathname==='/shutdown'&&host.localShutdown&&bridge.shutdown&&!req.appProvider){res.on('finish',()=>bridge.shutdown());return json(res,202,{status:'stopping'});}
       if(req.method==='POST'&&IMAGE_ROUTES.has(url.pathname))return await images(req,res,IMAGE_ROUTES.get(url.pathname),{keyed:!!req.appProvider});
       let body;
       if(req.method==='POST') {
@@ -440,11 +434,16 @@ if(started()) {
   // again (see window.mjs). Picker mode has no such window to watch.
   let app=null;
   try{app=JSON.parse(fs.readFileSync(path.join(runtime,'launch.json'),'utf8')).app;}catch{}
-  if(app&&readSettings(path.join(runtime,'settings.json')).reopenWindow!==false){
+  if(host.separateWindow&&app&&readSettings(path.join(runtime,'settings.json')).reopenWindow!==false){
     const userData=path.join(runtime,'user-data');
     const watcher=windowWatcher({app,userData,launch:()=>runLauncher(fileURLToPath(new URL('../scripts/launch.py',import.meta.url))),log});
     const tick=()=>{if(fs.existsSync(userData))watcher.tick();};
     setInterval(tick,WINDOW_POLL_MS).unref();tick();
   }
-  for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>bridge.close().then(()=>process.exit(0)));
+  let stopping=null;
+  const stop=()=>stopping??=bridge.close().then(()=>process.exit(0));
+  for(const signal of host.STOP_SIGNALS)process.on(signal,stop);
+  bridge.shutdown=stop;
+  // Started by the Windows service, which has gone if its channel closes.
+  if(process.channel)process.on('disconnect',stop);
 }

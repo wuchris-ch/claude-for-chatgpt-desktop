@@ -11,7 +11,7 @@ async function setup(t,handler,options={}) {
  const upstream=http.createServer(handler);await new Promise(r=>upstream.listen(0,'127.0.0.1',r));
  const stateDir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-search-test-'));const logs=[];
  const bridge=await startBridge({stateDir,token:'local-fixture-key',port:0,webSearch:true,searchUpstream:`http://127.0.0.1:${upstream.address().port}/alpha/search`,log:(event,data)=>logs.push({event,...data}),...options});
- t.after(async()=>{await bridge.close();upstream.closeAllConnections();await new Promise(r=>upstream.close(r));fs.rmSync(stateDir,{recursive:true,force:true});});
+ t.after(async()=>{await bridge.close();upstream.closeAllConnections();await new Promise(r=>upstream.close(r));fs.rmSync(stateDir,{recursive:true,force:true,maxRetries:30,retryDelay:100});});
  const post=(body,headers={},raw)=>fetch(bridge.url+'/v1/alpha/search',{method:'POST',headers:{'X-Claude-Bridge-Key':'local-fixture-key',Authorization:'Bearer isolated-fixture-token','Content-Type':'application/json',...headers},body:raw??JSON.stringify(body)});
  return {bridge,post,logs,stateDir};
 }

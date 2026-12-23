@@ -11,8 +11,8 @@ import {fileURLToPath} from 'node:url';
 const ROOT=fileURLToPath(new URL('..',import.meta.url));
 const FIXTURE=fileURLToPath(new URL('./fake-claude.mjs',import.meta.url));
 
-test('the bridge starts from a path that goes through a symlink, answers, and stops on SIGTERM',{timeout:20000},async t=>{
- const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-service-test-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+test('the bridge starts from a path that goes through a symlink, answers, and stops on SIGTERM',{skip:process.platform==='win32'&&'symlinks and SIGTERM; windows-service.test.mjs covers Windows'},{timeout:20000},async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-service-test-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100}));
  const runtime=path.join(dir,'runtime');fs.mkdirSync(runtime);fs.writeFileSync(path.join(runtime,'token'),'service-token\n');
  fs.symlinkSync(ROOT,path.join(dir,'app'));
  const child=spawn(process.execPath,[path.join(dir,'app','src/server.mjs')],{env:{...process.env,CLAUDE_BRIDGE_RUNTIME:runtime,CLAUDE_BRIDGE_PORT:'0',CLAUDE_BIN:FIXTURE},stdio:['ignore','pipe','pipe']});

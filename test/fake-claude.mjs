@@ -71,7 +71,7 @@ const listed=await client.listTools();
 const input=readline.createInterface({input:process.stdin});
 // Like Claude Code, input that arrives while a tool call waits joins the same turn after the result.
 // linger-after-turn: a process that keeps running after its input closes.
-let busy=false,linger=false,initialized=false;const queued=[],queuedIds=[];
+let busy=false,linger=false,initialized=false,interrupted=false;const queued=[],queuedIds=[];
 // Mirrors Claude Code: a queued message is added to the conversation with the tool result.
 const attachQueued=()=>{for(const id of queuedIds.splice(0))send({type:'command_lifecycle',command_uuid:id,state:'started'});};
 // Long base64 is echoed as a marker, so a test can count the images Claude
@@ -91,7 +91,10 @@ let loneTwice=false;
 input.on('line',async line=>{
  // Mirrors Claude Code 2.1.321: unless a message is marked client_composed, an
  // @/path in its last text block is read and given to the model.
- const msg=JSON.parse(line);const composed=msg.client_composed===true;
+ const msg=JSON.parse(line);
+ // The bridge's stop on Windows. Like Claude Code, it acts as an interrupt does.
+ if(msg.type==='control_request'){interrupted=true;send({type:'control_response',response:{subtype:'success',request_id:msg.request_id}});process.emit('SIGINT');return;}
+ const composed=msg.client_composed===true;
  const lastText=(Array.isArray(msg.message.content)?msg.message.content:[{type:'text',text:String(msg.message.content)}]).filter(b=>b.type==='text').at(-1)?.text??'';
  const mentioned=composed?'':[...lastText.matchAll(/(?:^|\s)@(\/\S+)/g)].map(m=>{try{return ' MENTIONED '+fs.readFileSync(m[1],'utf8').trim();}catch{return '';}}).join('');
  const request=elideBase64(JSON.stringify(msg.message.content))+mentioned;
@@ -181,6 +184,7 @@ input.on('line',async line=>{
   send({type:'result',is_error:false,modelUsage:{[model]:{inputTokens:2*turns,outputTokens:4*turns,cacheReadInputTokens:42337*turns,cacheCreationInputTokens:646*turns,contextWindow:1000000}},permission_denials:[]});return;
  }
  if(request.includes('args-probe')){text('ARGS '+JSON.stringify({model,effort:process.argv.includes('--effort')?arg('--effort'):null,resume:process.argv.includes('--resume')?arg('--resume'):null,session:process.argv.includes('--session-id')?arg('--session-id'):null,prompt:fs.readFileSync(arg('--system-prompt-file'),'utf8').slice(0,40),slashCommands:!process.argv.includes('--disable-slash-commands')}));return;}
+ if(request.includes('proxy-probe')){text('PROXY '+JSON.stringify({proxy:process.env.HTTPS_PROXY??null,direct:process.env.NO_PROXY??null}));return;}
  if(request.includes('auth-probe')){text('AUTH '+JSON.stringify({key:process.env.ANTHROPIC_API_KEY??null,oauth:process.env.CLAUDE_CODE_OAUTH_TOKEN??null,base:process.env.ANTHROPIC_BASE_URL??null,configDir:process.env.CLAUDE_CONFIG_DIR??null}));return;}
  if(request.includes('model-probe')){
   const prompt=fs.readFileSync(arg('--system-prompt-file'),'utf8');
@@ -318,5 +322,5 @@ input.on('line',async line=>{
   text('RESULT '+JSON.stringify(result)+(queued.length?' STEERED '+JSON.stringify(queued.splice(0)):''));
  }else text('FINAL '+request);
 });
-input.on('close',async()=>{await client.close();if(linger){setInterval(()=>{},1000);return;}process.exit(0);});
+input.on('close',async()=>{if(interrupted)return;await client.close();if(linger){setInterval(()=>{},1000);return;}process.exit(0);});
 process.on('SIGINT',()=>{if(process.listenerCount('SIGINT')===1)process.exit(130);});

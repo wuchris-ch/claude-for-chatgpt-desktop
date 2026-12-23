@@ -35,6 +35,21 @@
       "context_window": 500000
     },
     {
+      "slug": "claude-opus-5-5",
+      "claude_model": "claude-opus-5-5",
+      "display_name": "Claude Opus 5.5",
+      "description": "The earlier Claude Opus through Claude Code, for work that relies on it.",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "default_effort": "medium",
+      "context_window": 500000
+    },
+    {
       "slug": "claude-sonnet",
       "claude_model": "sonnet",
       "display_name": "Claude Sonnet 5.6",

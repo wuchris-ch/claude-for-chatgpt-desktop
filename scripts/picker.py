@@ -223,7 +223,7 @@ def root_lines(text):
 
 def claude_slugs(runtime=None):
     """The model names the bridge serves, which the app may have saved."""
-    slugs = {'claude-fable', 'claude-opus', 'claude-sonnet', 'claude-haiku'}
+    slugs = {'claude-fable', 'claude-opus', 'claude-opus-5-5', 'claude-sonnet', 'claude-haiku'}
     try:
         config = load_launch(runtime) if runtime else {}
         slugs |= {m['slug'] for m in load_models(config.get('models_file'))['models']}

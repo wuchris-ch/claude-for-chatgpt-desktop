@@ -3,35 +3,33 @@
 // through your ChatGPT sign-in, and Claude Code on your Claude login. It uses
 // a small part of both plans.
 //   node e2e/picker-live.mjs --use-my-chatgpt-login
-// The runtime gets a throwaway profile. Your sign-in is linked into it, not
-// copied, and nothing in your own profile is changed.
+// On a Mac the runtime gets a throwaway profile. Your sign-in is linked into it,
+// not copied, and nothing in your own profile is changed. Windows needs extra
+// rights for that link, so there the runtime uses your profile, with its
+// settings given for this run only and chats that are not saved.
+// E2E_ONLY=<pattern> runs the steps whose name matches.
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import zlib from 'node:zlib';
-import {spawn} from 'node:child_process';import readline from 'node:readline';
+import {spawn,execFileSync} from 'node:child_process';import readline from 'node:readline';
 import {startBridge,idleCompactions} from '../src/server.mjs';
 
 if(!process.argv.includes('--use-my-chatgpt-login')){console.error('This check signs in to OpenAI as you. Add --use-my-chatgpt-login to run it.');process.exit(2);}
-const CODEX=process.env.CODEX_BIN??'/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex';
+const windows=process.platform==='win32';
+const CODEX=process.env.CODEX_BIN??(windows?path.join(execFileSync('powershell.exe',['-NoProfile','-Command','(Get-AppxPackage OpenAI.Codex).InstallLocation'],{encoding:'utf8',windowsHide:true}).trim(),'app','resources','codex.exe')
+  :'/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex');
 const SOURCE=process.env.CODEX_HOME??path.join(os.homedir(),'.codex');
 const CLAUDE=process.env.E2E_MODEL??'claude-haiku',OTHER=process.env.E2E_OTHER_MODEL??'claude-sonnet';
 const HOUR=3600000;
 const results=[];const check=(name,ok,detail='')=>{results.push({name,ok:!!ok});console.log(ok?'PASS':'FAIL',name,ok?'':detail);};
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-picker-live-'));
-const home=path.join(dir,'codex'),work=path.join(dir,'work');
+const home=windows?SOURCE:path.join(dir,'codex'),work=path.join(dir,'work');
 for(const d of [home,work])fs.mkdirSync(d,{recursive:true});
-fs.symlinkSync(path.join(SOURCE,'auth.json'),path.join(home,'auth.json'));
+if(!windows)fs.symlinkSync(path.join(SOURCE,'auth.json'),path.join(home,'auth.json'));
 const logs=[],key='picker-live-gateway-key';
 const b=await startBridge({stateDir:path.join(dir,'state'),token:'picker-live-token',port:0,gatewayKey:key,idleCompaction:{minTokens:1000},log:(event,data)=>logs.push({at:Date.now(),event,...data})});
-fs.writeFileSync(path.join(home,'config.toml'),`model_reasoning_effort = "low"
-approval_policy = "never"
-sandbox_mode = "workspace-write"
-web_search = "live"
-openai_base_url = "${b.url}/g/${key}/backend-api/codex"
+const settings={model_reasoning_effort:'"low"',approval_policy:'"never"',sandbox_mode:'"workspace-write"',web_search:'"live"',openai_base_url:JSON.stringify(`${b.url}/g/${key}/backend-api/codex`),'features.memories':'false'};
+if(!windows)fs.writeFileSync(path.join(home,'config.toml'),Object.entries(settings).map(([k,v])=>`${k} = ${v}\n`).join(''));
 
-[features]
-memories = false
-`);
-
-const server=spawn(CODEX,['app-server'],{env:{...process.env,CODEX_HOME:home,RUST_LOG:'codex_core::client=warn'},cwd:work,stdio:['pipe','pipe','pipe']});
+const server=spawn(CODEX,[...(windows?Object.entries(settings).flatMap(([k,v])=>['-c',`${k}=${v}`]):[]),'app-server'],{windowsHide:true,env:{...process.env,CODEX_HOME:home,RUST_LOG:'codex_core::client=warn'},cwd:work,stdio:['pipe','pipe','pipe']});
 let stderr='';server.stderr.on('data',d=>{stderr=(stderr+d).slice(-4000);});
 let next=1;const pending=new Map(),notes=[],waiters=[];
 readline.createInterface({input:server.stdout}).on('line',line=>{
@@ -52,12 +50,12 @@ async function turn(thread,text,model,...more) {
   return {status:params.turn?.status,error:params.turn?.error,text:items.filter(i=>i.type==='agentMessage').map(i=>i.text).at(-1)??'',items};
 }
 async function compact(thread) {const done=finished(thread);await call('thread/compact/start',{threadId:thread});return (await done).params.turn;}
-const start=async model=>(await call('thread/start',{model,cwd:work,approvalPolicy:'never',sandbox:'workspace-write'})).thread.id;
+const start=async model=>(await call('thread/start',{model,cwd:work,approvalPolicy:'never',sandbox:'workspace-write',...(windows?{ephemeral:true}:{})})).thread.id;
 const quiet=async()=>{for(let i=0;i<300&&[...b.sessions.values()].some(s=>s.child||s.exiting||s.idleJob);i++)await new Promise(r=>setTimeout(r,100));};
 const sessionOf=thread=>[...b.sessions.values()].filter(s=>s.record.thread===thread&&s.record.kind==='turn').sort((x,y)=>(y.record.cacheAt??0)-(x.record.cacheAt??0))[0];
 const seen=(event,from=0)=>logs.slice(from).filter(x=>x.event===event);
 const problems=(from=0)=>logs.slice(from).filter(x=>['error','request_error','gateway_ws_error','gateway_upstream_error','upgrade_error'].includes(x.event));
-async function step(name,run) {try{await run();}catch(error){check(name,false,error.message.slice(0,400));}}
+async function step(name,run) {if(process.env.E2E_ONLY&&!new RegExp(process.env.E2E_ONLY,'i').test(name))return;try{await run();}catch(error){check(name,false,error.message.slice(0,400));}}
 // A 60 x 60 PNG of one color.
 function png([r,g,bl]) {
   const chunk=(type,data)=>{const body=Buffer.concat([Buffer.from(type),data]),out=Buffer.alloc(body.length+8);out.writeUInt32BE(data.length);body.copy(out,4);out.writeUInt32BE(zlib.crc32(body),body.length+4);return out;};
@@ -74,7 +72,7 @@ try {
   const gpts=slugs.filter(s=>/^gpt-/.test(s));
   const GPT=process.env.E2E_GPT_MODEL??gpts.find(s=>/mini|luna|nano/.test(s))??gpts.at(-1);
   console.log('models:',slugs.join(', '),'| GPT for this run:',GPT);
-  check('the model list holds GPT and all four Claude models',gpts.length&&['claude-fable','claude-opus','claude-sonnet','claude-haiku'].every(s=>slugs.includes(s)),slugs.join(', '));
+  check('the model list holds GPT and every Claude model',gpts.length&&['claude-fable','claude-opus','claude-opus-5-5','claude-sonnet','claude-haiku'].every(s=>slugs.includes(s)),slugs.join(', '));
 
   let main;
   await step('GPT, then Claude, then GPT in one chat',async()=>{
@@ -176,7 +174,7 @@ try {
 finally {
   server.kill('SIGTERM');await new Promise(r=>server.once('exit',r));await b.close();
   if(process.env.E2E_KEEP_LOG)fs.writeFileSync(process.env.E2E_KEEP_LOG,logs.map(x=>JSON.stringify(x)).join('\n'));
-  fs.rmSync(dir,{recursive:true,force:true});
+  fs.rmSync(dir,{recursive:true,force:true,maxRetries:20,retryDelay:200});
   const root=path.join(process.env.CLAUDE_CONFIG_DIR??path.join(os.homedir(),'.claude'),'projects');
   for(const d of fs.existsSync(root)?fs.readdirSync(root):[])if(d.includes(path.basename(dir)))fs.rmSync(path.join(root,d),{recursive:true,force:true});
 }

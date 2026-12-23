@@ -1,9 +1,11 @@
-import test from 'node:test';
+import nodeTest from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {windowWatcher, bundleStamp, listProcesses, WINDOW_REOPEN_WINDOW_MS} from '../src/window.mjs';
+// The separate Claude window is a Mac feature.
+const test=process.platform==='win32'?nodeTest.skip:nodeTest;
 
 const APP='/Applications/ChatGPT.app';
 const EXE=APP+'/Contents/MacOS/ChatGPT';
