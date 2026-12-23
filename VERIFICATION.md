@@ -15,6 +15,12 @@ Everything here except the history path is off until a models file or `settings.
 - **The path of the full history in each summary.** The app keeps a chat's whole history in its own files across context windows. Each summary now ends with their path and a search command, and Claude looks up what the summary left out.
 - **Picker only (`setup.py --picker-only`).** Leaves out the separate window's profile.
 
+Checked on macOS with ChatGPT 26.1218, Claude Code 2.1.356, GPT and Gemini, on the real logins:
+
+- All 26 steps of `e2e/picker-live.mjs` pass.
+- An install of 0.3.37 updated to 0.3.38 with the picker on, and uninstalling put `config.toml` back byte for byte.
+- On a copy of the author's chats, saved Opus, Mythos and Gemini chats resumed on this version. A chat moved from a replaced model to its replacement, to GPT and back. After a compaction, Claude found the chat's history file from the path in the summary and searched it.
+
 ## Release 0.3.37, checked December 22, 2026
 
 **A failed Claude turn in the picker ran 12 times.** The app's own provider retries a failure it reads as transient. The separate window already marked the bridge's failures as final, and picker mode did not. With the app's runtime (ChatGPT 26.1218) and a stand-in for Claude Code that fails, one message started Claude Code 12 times and the error appeared after 20 seconds. It now starts once, and the error appears in 2 seconds. Claude Code still retries an overloaded API itself before it reports a failure. `test/gateway.test.mjs` covers HTTP and WebSocket.
