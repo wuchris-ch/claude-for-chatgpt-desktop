@@ -4,6 +4,7 @@
 #   -SettingOnly   only points ChatGPT back at OpenAI
 param([switch]$DeleteData, [switch]$SettingOnly, [string]$Runtime, [string]$CodexHome)
 $ErrorActionPreference = 'Stop'
+if ($Runtime) { $Runtime = [IO.Path]::GetFullPath($Runtime) }
 $project = 'claude-for-chatgpt-desktop'
 $taskName = 'Claude for ChatGPT Desktop'
 if (-not $Runtime) { $Runtime = if ($env:CLAUDE_BRIDGE_RUNTIME) { $env:CLAUDE_BRIDGE_RUNTIME } else { Join-Path $env:USERPROFILE ".$project" } }
@@ -64,28 +65,33 @@ if ($changed) { Write-Host 'Restart the ChatGPT app to finish.' } else { Write-H
 if ($SettingOnly) { return }
 
 # The service: no new start, then a clean stop, then whatever is left.
-if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
-  Disable-ScheduledTask -TaskName $taskName | Out-Null
-  $task = $true
-}
+$launch = $null
+try { $launch = [IO.File]::ReadAllText((Join-Path $Runtime 'launch.json')) | ConvertFrom-Json } catch {}
+if ($launch.task) { $taskName = $launch.task }
+$task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+# A task that runs another folder belongs to another copy.
+if ($task -and @($task.Actions | Where-Object { "$($_.Arguments)".IndexOf($Runtime, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -eq 0) { $task = $null }
+if ($task) { Disable-ScheduledTask -TaskName $taskName | Out-Null }
+$port = if ($launch.port) { $launch.port } else { 19480 }
 try {
-  $launch = [IO.File]::ReadAllText((Join-Path $Runtime 'launch.json')) | ConvertFrom-Json
   $token = [IO.File]::ReadAllText((Join-Path $Runtime 'token')).Trim()
-  Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$($launch.port)/shutdown" -Headers @{ Authorization = "Bearer $token" } -TimeoutSec 5 | Out-Null
-  Start-Sleep -Seconds 1
+  Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/shutdown" -Headers @{ Authorization = "Bearer $token" } -TimeoutSec 5 | Out-Null
 } catch {}
-$mine = { Get-CimInstance Win32_Process -Filter "Name='node.exe' OR Name='conhost.exe' OR Name='claude.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($Runtime, [StringComparison]::OrdinalIgnoreCase) -ge 0 } }
+$own = 'start.mjs', 'releases\', 'sessions\' | ForEach-Object { Join-Path $Runtime $_ }
+$mine = { Get-CimInstance Win32_Process -Filter "Name='node.exe' OR Name='conhost.exe' OR Name='claude.exe'" | Where-Object { $line = $_.CommandLine; $line -and @($own | Where-Object { $line.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count } }
 for ($i = 0; $i -lt 20 -and @(& $mine).Count; $i++) { Start-Sleep -Milliseconds 500 }
 & $mine | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 if ($task) { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false; Write-Host 'Removed the background service.' }
 if (-not (Test-Path -LiteralPath $Runtime)) { return }
+# PowerShell 5 cannot delete long paths, cmd can through the \\?\ form.
+function Remove-Folder([string]$Path) { if (Test-Path -LiteralPath $Path) { & "$env:SystemRoot\System32\cmd.exe" /d /c "rd /s /q `"\\?\$Path`"" } }
+Set-Location $env:SystemRoot
 if ($DeleteData) {
-  Set-Location $env:USERPROFILE
-  # PowerShell 5 cannot delete long paths, cmd can through the \\?\ form.
-  & "$env:SystemRoot\System32\cmd.exe" /d /c "rd /s /q `"\\?\$Runtime`""
+  Remove-Folder $Runtime
   if (Test-Path -LiteralPath $Runtime) { Write-Host "Some files are still in use. Delete this folder later: $Runtime" } else { Write-Host 'Deleted the bridge folder.' }
 } else {
-  foreach ($name in 'gateway-key', 'token', 'anthropic-api-key') { Remove-Item -LiteralPath (Join-Path $Runtime $name) -Force -ErrorAction SilentlyContinue }
-  Write-Host "Deleted the bridge's keys. Its logs, session records and backups stay in $Runtime"
+  foreach ($name in 'releases', 'node') { Remove-Folder (Join-Path $Runtime $name) }
+  foreach ($name in 'gateway-key', 'token', 'anthropic-api-key', 'launch.json', 'start.mjs', 'bridge.pid') { Remove-Item -LiteralPath (Join-Path $Runtime $name) -Force -ErrorAction SilentlyContinue }
+  Write-Host "Deleted the bridge and its keys. Its logs, session records and backups stay in $Runtime"
   Write-Host 'To delete them too, run this again with -DeleteData.'
 }

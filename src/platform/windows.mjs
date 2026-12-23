@@ -30,7 +30,10 @@ export function claudeIn(dir) {
 // Windows reads variable names in any case.
 export const envName=name=>name.toUpperCase();
 
+// Claude Code can be installed, or move from npm to its own installer, while
+// the bridge runs.
 export function spawnClaude(bin,args,options) {
+  if(!fs.existsSync(bin))bin=CLAUDE_FALLBACK_DIRS.filter(Boolean).map(claudeIn).find(Boolean)??bin;
   if(/\.cmd$/i.test(bin))bin=shimTarget(bin)??bin;
   const script=/\.[cm]?js$/i.test(bin);
   return spawn(script?process.execPath:bin,script?[bin,...args]:args,{...options,windowsHide:true});

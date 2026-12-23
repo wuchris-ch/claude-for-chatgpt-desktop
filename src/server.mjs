@@ -12,6 +12,7 @@ import {digest, openCheckpoint, sealCheckpoint, checkpointText, validateRequestO
 import {loadModels, effortFor, labelFor} from './models.mjs';
 import {parseJson, MAX_REQUEST_BYTES} from './large-json.mjs';
 import {host} from './platform/index.mjs';
+import {findClaude} from './platform/find-claude.mjs';
 import {windowWatcher, runLauncher, WINDOW_POLL_MS} from './window.mjs';
 const VERSION=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
 const TOO_LARGE='This chat is over 1 GiB with its images, more than the bridge reads. Continue in a new chat.';
@@ -39,16 +40,7 @@ export function keyedPath(pathname,key) {
 
 // CLAUDE_BIN wins; otherwise the first executable `claude` on PATH, then the
 // usual install locations, which a LaunchAgent's short PATH can miss.
-export const CLAUDE_FALLBACK_DIRS=host.CLAUDE_FALLBACK_DIRS;
-export function findClaude(env=process.env,fallbacks=CLAUDE_FALLBACK_DIRS) {
-  if(env.CLAUDE_BIN)return env.CLAUDE_BIN;
-  const dirs=[...(env.PATH??'').split(path.delimiter),...fallbacks];
-  for(const dir of dirs.filter(Boolean)) {
-    const file=host.claudeIn(dir);
-    if(file)return file;
-  }
-  throw new Error('Claude Code was not found. Install it from https://code.claude.com/docs/en/setup or set CLAUDE_BIN to its path.');
-}
+export {findClaude};
 
 // A host tool call in a thread that is archived, deleted or left after a Stop
 // never returns. Claude Code waited on it until the bridge restarted, holding

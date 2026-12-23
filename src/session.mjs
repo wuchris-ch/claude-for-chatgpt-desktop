@@ -796,7 +796,7 @@ export class Session {
     createInterface({input:child.stdout}).on('line',line=>{
       try{this.onEvent(JSON.parse(line));}catch(error){this.fail(error.message);}
     });
-    child.on('error',e=>this.fail(e.message));
+    child.on('error',e=>this.fail(e.code==='ENOENT'?'Claude Code was not found. Install it from https://code.claude.com/docs/en/setup, run claude once to sign in, then send your message again.':e.message));
     this.childDone=new Promise(resolve=>child.once('close',(code,signal)=>{
       if(this.child===child)this.child=null;
       // Claude Code no longer has the native session: this request rebuilds.
