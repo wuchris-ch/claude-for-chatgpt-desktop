@@ -1,4 +1,3 @@
-import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,6 +8,7 @@ import {ListToolsRequestSchema, CallToolRequestSchema} from '@modelcontextprotoc
 import {digest, thinkingKind, isCheckpoint, normalizeTools, mcpResult, systemPrompt, userInput, fitReplay, replayImageNote, asPrompt, mergeText, steeringPrompt, isResult, isCallResult, isHostCall, isIncoming, newNotes, inputKey, historyItems, historyStamp, historyMarks, historyDifference, extendsHistory, historyEnd, afterStop, stoppedTurnNote, resumeAfterStop, resampledSteer, userStopped, userTurn, timeNote, goalToolNote, otherModelTurns, otherModelAfterStop, OTHER_MODEL_NOTE, outputSchema, offersWebSearch, ResponseStream, CompactionStream, COMPACTION_REQUEST, idleNotice, afterWithdrawn, isSafetyFlag, safetyFlagNote, API_FAILED, CLAUDE_EXITED} from './protocol.mjs';
 import {effortFor, labelFor, startedModelMatches} from './models.mjs';
 import {boundToolImages, assertModelInputFits} from './image-history.mjs';
+import {host} from './platform/index.mjs';
 import {WEB_RUN_TOOL, runSearch, searchAction, searchContext} from './search.mjs';
 
 // The desktop already sized each tool result for the model. Past its own
@@ -25,7 +25,7 @@ export function saveToolSet(stateDir,tools) {
   const id=digest(tools);const dir=path.join(stateDir,'tool-sets');const file=path.join(dir,`${id}.json`);
   fs.mkdirSync(dir,{recursive:true,mode:0o700});
   if(fs.existsSync(file)){const now=new Date();fs.utimesSync(file,now,now);}
-  else{fs.writeFileSync(file+'.tmp',JSON.stringify(tools),{mode:0o600});fs.renameSync(file+'.tmp',file);}
+  else{fs.writeFileSync(file+'.tmp',JSON.stringify(tools),{mode:0o600});host.replaceFile(file+'.tmp',file);}
   return id;
 }
 
@@ -73,7 +73,7 @@ function claudeArgs(claudeModel,effort,mcpFile,systemFile) {
 // pinned is the model id every internal model choice is set to, or null.
 function claudeEnv(bridge,pinned) {
   const env={...process.env};
-  for(const name of Object.keys(env))if((name.startsWith('ANTHROPIC_')||name.startsWith('CLAUDE_')||name.startsWith('CODEX_'))&&!KEEP_ENV.has(name))delete env[name];
+  for(const given of Object.keys(env)){const name=host.envName(given);if((name.startsWith('ANTHROPIC_')||name.startsWith('CLAUDE_')||name.startsWith('CODEX_'))&&!KEEP_ENV.has(name))delete env[given];}
   if(pinned)Object.assign(env,{ANTHROPIC_DEFAULT_FABLE_MODEL:pinned,ANTHROPIC_DEFAULT_OPUS_MODEL:pinned,ANTHROPIC_DEFAULT_SONNET_MODEL:pinned,ANTHROPIC_DEFAULT_HAIKU_MODEL:pinned,CLAUDE_CODE_SUBAGENT_MODEL:pinned});
   Object.assign(env,{CLAUDE_CODE_DISABLE_AUTO_MEMORY:'1',DISABLE_AUTOUPDATER:'1',
     // When a safety classifier flags a message, Claude Code otherwise runs it
@@ -126,11 +126,11 @@ export class Session {
   // again from the desktop's history instead of failing every request.
   load() {
     try {if(fs.existsSync(this.file))return JSON.parse(fs.readFileSync(this.file,'utf8'));}
-    catch(error) {fs.renameSync(this.file,this.file+'.unreadable');this.log('session_record_unreadable',{message:error.message});}
+    catch(error) {host.replaceFile(this.file,this.file+'.unreadable');this.log('session_record_unreadable',{message:error.message});}
     return {claudeId: randomUUID(), seen: [], started: false};
   }
   save() {
-    const temp = this.file+'.tmp'; fs.writeFileSync(temp, JSON.stringify(this.record), {mode:0o600}); fs.renameSync(temp,this.file);
+    const temp = this.file+'.tmp'; fs.writeFileSync(temp, JSON.stringify(this.record), {mode:0o600}); host.replaceFile(temp,this.file);
   }
   log(event, detail={}) {this.bridge.log(event, {session:this.id.slice(0,12), ...detail});}
   async setupMcp() {
@@ -376,15 +376,15 @@ export class Session {
     // flag changes the prompt, so the request reads the session's cache.
     const args=[...claudeArgs(model.claude_model,r.effort,this.writeMcpConfig(),systemFile),'--resume',r.claudeId,'--fork-session'];
     // An alias is pinned to the model the session last ran, whose cache this reads.
-    const child=spawn(this.bridge.claude,args,{cwd:this.bridge.claudeCwd,env:claudeEnv(this.bridge,r.activeModel),stdio:['pipe','pipe','pipe']});
+    const child=host.spawnClaude(this.bridge.claude,args,{cwd:this.bridge.claudeCwd,env:claudeEnv(this.bridge,r.activeModel),stdio:['pipe','pipe','pipe']});
     this.idleChild=child;
     return new Promise((resolve,reject)=>{
       let claudeId=null,boundary=null,at=null,ok=false,problem='',stderr='',usage=null;
-      const timer=setTimeout(()=>{problem='timed out';child.kill('SIGTERM');},IDLE_COMPACT_TIMEOUT_MS);timer.unref();
+      const timer=setTimeout(()=>{problem='timed out';host.stopClaude(child,'SIGTERM');},IDLE_COMPACT_TIMEOUT_MS);timer.unref();
       createInterface({input:child.stdout}).on('line',line=>{
         let m;try{m=JSON.parse(line);}catch{return;}
         claudeId??=m.session_id??null;
-        if(m.type==='system'&&m.subtype==='init'&&m.model!==r.activeModel){problem=`Claude Code started ${m.model} instead of ${r.activeModel}.`;child.kill('SIGTERM');}
+        if(m.type==='system'&&m.subtype==='init'&&m.model!==r.activeModel){problem=`Claude Code started ${m.model} instead of ${r.activeModel}.`;host.stopClaude(child,'SIGTERM');}
         if(m.type==='system'&&m.subtype==='status'&&m.status==='compacting')at??=Date.now();
         if(m.type==='system'&&m.subtype==='compact_boundary')boundary=m.compact_metadata??{};
         // Claude Code answers in text only when it did not run the command.
@@ -411,7 +411,7 @@ export class Session {
       child.stdin.write(JSON.stringify({type:'user',uuid:randomUUID(),message:{role:'user',content:'/compact'},parent_tool_use_id:null})+'\n');
     });
   }
-  cancelIdle() {this.idleCancelled=true;this.idleChild?.kill('SIGTERM');}
+  cancelIdle() {this.idleCancelled=true;if(this.idleChild)host.stopClaude(this.idleChild,'SIGTERM');}
   // A stopped compaction exits within a second or two; nothing waits on one for long.
   async stopIdle(reason) {
     const job=this.idleJob;if(!job)return;
@@ -627,7 +627,7 @@ export class Session {
     // so models the session ran on before are expected in them.
     if(fork)this.record.ranModels=[...new Set([...(this.record.ranModels??[]),...fork.ranModels])];
     this.runModel=runModel;this.activeModel=null;this.label=name;
-    this.child=spawn(this.bridge.claude,args,{cwd:this.bridge.claudeCwd,env,stdio:['pipe','pipe','pipe']});
+    this.child=host.spawnClaude(this.bridge.claude,args,{cwd:this.bridge.claudeCwd,env,stdio:['pipe','pipe','pipe']});
     this.stopping=false;
     const child=this.child;this.stderr='';this.nativeCalls=[];this.ready=false;this.forked=!!fork;
     this.steers.clear();this.ack=null;this.deferredStop=null;this.lastAssistant=null;this.apiError=null;this.refusal=null;this.truncating=!!truncate;this.apiStarted=false;this.titleStalled=false;this.forkTooLong=false;
@@ -932,16 +932,16 @@ export class Session {
   // that hangs is stopped, or the thread's next request would wait forever.
   reap(child) {
     const grace=this.bridge.exitGraceMs??15000;
-    const term=setTimeout(()=>{if(this.child===child){this.log('claude_exit_overdue',{});child.kill('SIGTERM');}},grace);term.unref();
-    const kill=setTimeout(()=>{if(this.child===child)child.kill('SIGKILL');},grace+5000);kill.unref();
+    const term=setTimeout(()=>{if(this.child===child){this.log('claude_exit_overdue',{});host.stopClaude(child,'SIGTERM');}},grace);term.unref();
+    const kill=setTimeout(()=>{if(this.child===child)host.stopClaude(child,'SIGKILL');},grace+5000);kill.unref();
     this.childDone.finally(()=>{clearTimeout(term);clearTimeout(kill);});
   }
   stopChild(signal) {
     const child=this.child;if(!child)return;
     this.stopping=true;this.exiting=this.childDone;
-    child.kill(signal);
-    const term=setTimeout(()=>{if(this.child===child)child.kill('SIGTERM');},3000);term.unref();
-    const kill=setTimeout(()=>{if(this.child===child)child.kill('SIGKILL');},6000);kill.unref();
+    host.stopClaude(child,signal);
+    const term=setTimeout(()=>{if(this.child===child)host.stopClaude(child,'SIGTERM');},3000);term.unref();
+    const kill=setTimeout(()=>{if(this.child===child)host.stopClaude(child,'SIGKILL');},6000);kill.unref();
     this.childDone.finally(()=>{clearTimeout(term);clearTimeout(kill);});
   }
   fail(message) {this.log('error',{message});this.abortSearches();this.stream?.fail(message);this.releaseResponse();this.stopChild('SIGTERM');}

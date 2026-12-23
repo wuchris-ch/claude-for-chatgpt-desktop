@@ -17,7 +17,7 @@ const output=text=>events(text).findLast(x=>x.type==='response.completed')?.resp
 async function setup(t) {
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-shapes-'));const logs=[];
  const b=await startBridge({stateDir:dir,token:'fixture-secret',port:0,claude:fixture,log:(event,data)=>logs.push({event,...data})});
- t.after(async()=>{await b.close();fs.rmSync(dir,{recursive:true,force:true});});
+ t.after(async()=>{await b.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100});});
  const post=body=>fetch(b.url+'/v1/responses',{method:'POST',headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json','thread-id':'shapes'},body:JSON.stringify(body)}).then(r=>r.text());
  return {logs,post};
 }

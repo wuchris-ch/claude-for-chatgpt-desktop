@@ -250,7 +250,7 @@ test('after a compaction between turns, only the message after the checkpoint is
  assert.deepEqual(replayImageNote([...kept,user([{type:'input_text',text:'next'}],'u')]),[]);
 });
 test('a bare visualization reference to an existing HTML file gets the desktop markers back',t=>{
- const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge viz '));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge viz '));t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100}));
  const file=path.join(dir,'worker-client-runtime.html');fs.writeFileSync(file,'<div id="x">hi</div>');
  const ref=`visualize{"path":${JSON.stringify(file)}}`,wrapped=`\ue200visualize\ue202{"path":${JSON.stringify(file)}}\ue201`;
  assert.equal(visualizeLine(ref),wrapped);
@@ -287,7 +287,7 @@ test('GPT web searches and other hosted items in a thread reach Claude as text, 
 });
 test('a visualization line inside any code block stays as written',()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fence-'));const file=path.join(dir,'v.html');fs.writeFileSync(file,'<div>hi</div>');
- const ref=`visualize{"path":"${file}"}`;
+ const ref=`visualize${JSON.stringify({path:file})}`;
  const drawn=text=>{const v=new VisualizeLines();return (v.push(text)+v.end()).includes('\ue200');};
  try {
   assert.equal(drawn('~~~\n```\n'+ref+'\n~~~\n'),false);
@@ -295,10 +295,10 @@ test('a visualization line inside any code block stays as written',()=>{
   assert.equal(drawn('```js\nx\n```\n'+ref+'\n'),true);
   assert.equal(drawn('```x``` is inline code\n'+ref+'\n'),true);
   assert.equal(drawn('- item\n    ```\n    y\n    ```\n'+ref+'\n'),true);
- } finally {fs.rmSync(dir,{recursive:true,force:true});}
+ } finally {fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100});}
 });
 test('a reference copied inside the skill\'s text fence is drawn, and real code stays code',t=>{
- const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge viz '));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge viz '));t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100}));
  const file=path.join(dir,'bar-chart.html');fs.writeFileSync(file,'<div>x</div>');
  const ref=`visualize{"path":${JSON.stringify(file)}}`,wrapped=`visualize{"path":${JSON.stringify(file)}}`;
  const missing=`visualize{"path":${JSON.stringify(path.join(dir,'missing.html'))}}`;

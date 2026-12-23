@@ -18,7 +18,7 @@ const output=text=>events(text).findLast(x=>x.type==='response.completed')?.resp
 async function setup(t,options={}){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bridge-test-'));const logs=[];
  const b=await startBridge({stateDir:dir,token:'fixture-secret',port:0,claude:fixture,log:(event,data)=>logs.push({event,...data}),...options});
- t.after(async()=>{await b.close();fs.rmSync(dir,{recursive:true,force:true});});
+ t.after(async()=>{await b.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100});});
  const post=(body,extra={})=>fetch(b.url+'/v1/responses',{method:'POST',headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json','thread-id':'fixture',...extra.headers},body:JSON.stringify(body),...extra});
  return {b,dir,logs,post};
 }
@@ -148,7 +148,7 @@ test('malformed continuation fails without poisoning subsequent requests',async 
  assert.ok(output(await(await post(retry)).text()));
 });
 test('response cache removes expired and legacy plaintext files',t=>{
- const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-cache-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-cache-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100}));
  for(const name of ['old.sealed','current.sealed','legacy.sse'])fs.writeFileSync(path.join(dir,name),'fixture');
  fs.utimesSync(path.join(dir,'old.sealed'),new Date(0),new Date(0));
  pruneResponseCache(dir);
@@ -230,7 +230,7 @@ test('Stop during a response resumes the native session with only what came afte
 });
 test('a turn cut off by a bridge restart resumes when the desktop retries it',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bridge-test-'));const logs=[];let b;
- t.after(async()=>{await b?.close();fs.rmSync(dir,{recursive:true,force:true});});
+ t.after(async()=>{await b?.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100});});
  const start=()=>startBridge({stateDir:dir,token:'fixture-secret',port:0,claude:fixture,log:(event,data)=>logs.push({event,...data})});
  const poster=b=>(body,extra={})=>fetch(b.url+'/v1/responses',{method:'POST',headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json','thread-id':'fixture'},body:JSON.stringify(body),...extra});
  const first=request('slow-response');const a=await start();
@@ -287,7 +287,7 @@ test('a user message sent during a tool cycle reaches Claude with the result and
 test('a new turn tells Claude the time and how long ago it last replied; a mid-turn message does not',async t=>{
  const {post}=await setup(t);const first=request('echo-input first');
  const a=output(await(await post(first)).text());const said=JSON.stringify(a);
- assert.match(said,/current_time>It is [A-Z][a-z]+day, [A-Z][a-z]+ \d+, \d{4} at \d+:\d\d [AP]M [A-Z]+\. Use this to judge/);assert.doesNotMatch(said,/Your last reply/);
+ assert.match(said,/current_time>It is [A-Z][a-z]+day, [A-Z][a-z]+ \d+, \d{4} at \d+:\d\d [AP]M (?:[A-Z]+|GMT[+-][\d:]+)\. Use this to judge/);assert.doesNotMatch(said,/Your last reply/);
  const b=JSON.stringify(output(await(await post({...first,input:[...first.input,...a,...request('echo-input second','user2').input]})).text()));
  assert.match(b,/echo-input second.*Your last reply ended less than a minute ago\./);
  const other=(await setup(t)).post;const steer=request('invoke-tool');
@@ -775,7 +775,7 @@ test('API key mode without a key fails the request clearly and starts nothing',a
 test('unknown auth modes are refused at startup',async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bridge-test-'));
  await assert.rejects(startBridge({stateDir:dir,token:'x',port:0,claude:fixture,auth:{mode:'oauth_token'}}),/Unknown auth mode oauth_token/);
- fs.rmSync(dir,{recursive:true,force:true});
+ fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100});
 });
 test('each catalog model starts Claude Code with its own model, effort and name; a model without efforts gets no effort flag',async t=>{
  const {post,logs}=await setup(t);
@@ -872,7 +872,7 @@ test('the models endpoint and health check list the catalog, auth mode and searc
  assert.deepEqual([health.models,health.auth,health.web_search],[['claude-fable','claude-opus','claude-sonnet','claude-haiku'],'claude_login',false]);
 });
 test('Claude Code is found through CLAUDE_BIN, then PATH, with an install hint when missing',()=>{
- const dir=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bin-'));const bin=path.join(dir,'claude');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bin-'));const bin=path.join(dir,process.platform==='win32'?'claude.exe':'claude');
  fs.writeFileSync(bin,'#!/bin/sh\n',{mode:0o755});fs.mkdirSync(path.join(dir,'empty'));
  assert.equal(findClaude({CLAUDE_BIN:'/custom/claude',PATH:dir},[]),'/custom/claude');
  assert.equal(findClaude({PATH:[path.join(dir,'empty'),dir].join(path.delimiter)},[]),bin);
@@ -1179,7 +1179,7 @@ test('a withdrawn message whose turn reached the host with a tool call is rebuil
 });
 test('Claude Code exiting while the host runs a tool, as in a restart, saves the turn so the result resumes it',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bridge-test-'));const logs=[];let b;
- t.after(async()=>{await b?.close();fs.rmSync(dir,{recursive:true,force:true});});
+ t.after(async()=>{await b?.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100});});
  const start=()=>startBridge({stateDir:dir,token:'fixture-secret',port:0,claude:fixture,log:(event,data)=>logs.push({event,...data})});
  const poster=b=>(thread,body)=>fetch(b.url+'/v1/responses',{method:'POST',headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json','thread-id':thread},body:JSON.stringify(body)});
  b=await start();

@@ -21,7 +21,7 @@ const KEY='AZQLNBomdte7YldDsmgV25qTOMu3Jc_hJu_EihHrYRY';
 async function setup(t,options={}){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bridge-provider-test-'));const logs=[];
  const b=await startBridge({stateDir:dir,token:'fixture-secret',port:0,claude:fixture,webSearch:true,log:(event,data)=>logs.push({event,...data}),...options});
- t.after(async()=>{await b.close();fs.rmSync(dir,{recursive:true,force:true});});
+ t.after(async()=>{await b.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100});});
  // The app's own provider sends its ChatGPT login and no bridge header.
  const keyed=(body,headers={},key=KEY)=>fetch(`${b.url}/k/${key}/v1/responses`,{method:'POST',headers:{Authorization:'Bearer chatgpt-login','Content-Type':'application/json','thread-id':'fixture',...headers},body:JSON.stringify(body)});
  const bridged=(body,headers={})=>fetch(b.url+'/v1/responses',{method:'POST',headers:{'X-Claude-Bridge-Key':'fixture-secret',Authorization:'Bearer chatgpt-login','Content-Type':'application/json','thread-id':'fixture',...headers},body:JSON.stringify(body)});
@@ -167,7 +167,7 @@ test('tools only OpenAI can run are left out on the app provider instead of fail
 test('web search stays off on the app provider until it is turned on',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bridge-provider-test-'));
  const b=await startBridge({stateDir:dir,token:'fixture-secret',port:0,claude:fixture});
- t.after(async()=>{await b.close();fs.rmSync(dir,{recursive:true,force:true});});
+ t.after(async()=>{await b.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100});});
  assert.equal((await fetch(`${b.url}/k/${KEY}/v1/alpha/search`,{method:'POST',headers:{Authorization:'Bearer chatgpt-login'},body:'{}'})).status,404);
 });
 

@@ -21,7 +21,7 @@ const said=out=>(out??[]).filter(x=>x.type==='message').map(x=>x.content.map(c=>
 async function setup(t){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bridge-test-'));const logs=[];
  const b=await startBridge({stateDir:dir,token:'fixture-secret',port:0,claude:fixture,log:(event,data)=>logs.push({event,...data})});
- t.after(async()=>{await b.close();fs.rmSync(dir,{recursive:true,force:true});});
+ t.after(async()=>{await b.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100});});
  const post=(body,thread)=>fetch(b.url+'/v1/responses',{method:'POST',headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json','thread-id':thread},body:JSON.stringify(body)}).then(r=>r.text());
  const settle=async()=>{for(let i=0;i<400&&[...b.sessions.values()].some(s=>s.child);i++)await new Promise(r=>setTimeout(r,25));};
  return {logs,post,settle};

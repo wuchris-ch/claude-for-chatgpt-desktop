@@ -17,7 +17,7 @@ const until=async(check,ms=5000)=>{for(let i=0;i<ms/25&&!check();i++)await new P
 async function setup(t,options={}){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bridge-hunt-'));const logs=[];
  const b=await startBridge({stateDir:dir,token:'fixture-secret',port:0,claude:fixture,log:(event,data)=>logs.push({event,...data}),...options});
- t.after(async()=>{await b.close();fs.rmSync(dir,{recursive:true,force:true});});
+ t.after(async()=>{await b.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100});});
  const post=(body,extra={})=>fetch(b.url+(extra.path??'/v1/responses'),{method:'POST',headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json','thread-id':'fixture',...extra.headers},body:JSON.stringify(body),signal:extra.signal});
  return {b,dir,logs,post};
 }
@@ -74,7 +74,7 @@ test('picker requests without standalone search do not tell Claude it has web__r
 test('a relative state folder still reaches Claude Code, which runs in another directory',async t=>{
  const parent=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bridge-rel-'));const old=process.cwd();process.chdir(parent);
  const b=await startBridge({stateDir:'state',token:'fixture-secret',port:0,claude:fixture,log:()=>{}});
- t.after(async()=>{await b.close();process.chdir(old);fs.rmSync(parent,{recursive:true,force:true});});
+ t.after(async()=>{await b.close();process.chdir(old);fs.rmSync(parent,{recursive:true,force:true,maxRetries:30,retryDelay:100});});
  const r=await fetch(b.url+'/v1/responses',{method:'POST',headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json','thread-id':'rel'},body:JSON.stringify(request('hello'))});
  const said=JSON.stringify(output(await r.text())??null);
  assert.match(said,/FINAL/);

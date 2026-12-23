@@ -54,7 +54,7 @@ async function setup(t,{upstream}={}) {
   const openai=upstream?null:await fakeOpenAI(t);
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-gateway-'));const logs=[];
   const bridge=await startBridge({stateDir:dir,token:'fixture-secret',port:0,claude:fixture,gatewayKey:KEY,gatewayUpstream:upstream??openai.url,log:(event,data)=>logs.push({event,...data})});
-  t.after(async()=>{await bridge.close();fs.rmSync(dir,{recursive:true,force:true});});
+  t.after(async()=>{await bridge.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100});});
   const base=bridge.url+'/g/'+KEY+'/backend-api/codex';
   const app={'Authorization':'Bearer chatgpt-fixture-token','ChatGPT-Account-Id':'acct-fixture','Content-Type':'application/json'};
   const post=(body,headers={},raw)=>fetch(base+'/responses?client_version=9',{method:'POST',headers:{...app,'thread-id':'thread-1',...headers},body:raw??JSON.stringify(body)});

@@ -33,7 +33,7 @@ async function setup(t,{search=(req,res)=>{res.writeHead(200,{'Content-Type':'ap
   const searcher=await listen(t,search);
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-picker-search-'));const logs=[];
   const bridge=await startBridge({stateDir:dir,token:'fixture-secret',port:0,claude:fixture,gatewayKey:KEY,gatewayUpstream:openai.url+'/backend-api/codex',searchUpstream:searcher.url+'/backend-api/codex/alpha/search',searchTimeoutMs:5000,log:(event,data)=>logs.push({event,...data})});
-  t.after(async()=>{await bridge.close();fs.rmSync(dir,{recursive:true,force:true});});
+  t.after(async()=>{await bridge.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100});});
   const app={'Authorization':TOKEN,'ChatGPT-Account-Id':'acct-fixture','Content-Type':'application/json'};
   const post=async(body,headers={})=>events(await(await fetch(bridge.url+'/g/'+KEY+'/backend-api/codex/responses',{method:'POST',headers:{...app,'thread-id':'thread-1',...headers},body:JSON.stringify({stream:true,...body})})).text());
   return {bridge,openai,searcher,logs,dir,post};

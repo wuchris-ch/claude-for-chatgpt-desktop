@@ -44,7 +44,7 @@ const listed=await client.listTools();
 const input=readline.createInterface({input:process.stdin});
 // Like Claude Code, input that arrives while a tool call waits joins the same turn after the result.
 // linger-after-turn: a process that keeps running after its input closes.
-let busy=false,linger=false,initialized=false;const queued=[],queuedIds=[];
+let busy=false,linger=false,initialized=false,interrupted=false;const queued=[],queuedIds=[];
 // Mirrors Claude Code: a queued message is added to the conversation with the tool result.
 const attachQueued=()=>{for(const id of queuedIds.splice(0))send({type:'command_lifecycle',command_uuid:id,state:'started'});};
 // Long base64 is echoed as a marker, so a test can count the images Claude
@@ -87,7 +87,10 @@ input.on('line',async line=>{
  // Mirrors Claude Code 2.1.321: unless a message is marked client_composed, an
  // @/path in its last text block is read and given to the model, and /compact
  // is a command.
- const msg=JSON.parse(line);const composed=msg.client_composed===true;
+ const msg=JSON.parse(line);
+ // The bridge's stop on Windows. Like Claude Code, it acts as an interrupt does.
+ if(msg.type==='control_request'){interrupted=true;send({type:'control_response',response:{subtype:'success',request_id:msg.request_id}});process.emit('SIGINT');return;}
+ const composed=msg.client_composed===true;
  const lastText=(Array.isArray(msg.message.content)?msg.message.content:[{type:'text',text:String(msg.message.content)}]).filter(b=>b.type==='text').at(-1)?.text??'';
  const mentioned=composed?'':[...lastText.matchAll(/(?:^|\s)@(\/\S+)/g)].map(m=>{try{return ' MENTIONED '+fs.readFileSync(m[1],'utf8').trim();}catch{return '';}}).join('');
  const request=elideBase64(JSON.stringify(msg.message.content))+mentioned;
@@ -298,5 +301,5 @@ input.on('line',async line=>{
   text('RESULT '+JSON.stringify(result)+(queued.length?' STEERED '+JSON.stringify(queued.splice(0)):''));
  }else text('FINAL '+request);
 });
-input.on('close',async()=>{await client.close();if(linger){setInterval(()=>{},1000);return;}process.exit(0);});
+input.on('close',async()=>{if(interrupted)return;await client.close();if(linger){setInterval(()=>{},1000);return;}process.exit(0);});
 process.on('SIGINT',()=>{if(process.listenerCount('SIGINT')===1)process.exit(130);});

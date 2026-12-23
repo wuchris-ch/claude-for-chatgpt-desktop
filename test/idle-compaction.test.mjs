@@ -26,7 +26,7 @@ async function waitUntil(predicate) {
 async function setup(t,options={}) {
  const dir=options.stateDir??fs.mkdtempSync(path.join(os.tmpdir(),'claude-bridge-idle-'));const logs=[];
  const b=await startBridge({stateDir:dir,token:'fixture-secret',port:0,claude:fixture,log:(event,data)=>logs.push({event,...data}),idleCompaction:{minTokens:10},...options});
- t.after(async()=>{await b.close();if(!options.stateDir)fs.rmSync(dir,{recursive:true,force:true});});
+ t.after(async()=>{await b.close();if(!options.stateDir)fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100});});
  const post=(body,headers={})=>fetch(b.url+'/v1/responses',{method:'POST',headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json','thread-id':'fixture',...headers},body:JSON.stringify(body)});
  const turn=async(body,headers)=>{const out=output(await(await post(body,headers)).text());await waitUntil(()=>[...b.sessions.values()].every(s=>!s.child));return out;};
  const compactions=()=>fs.existsSync(path.join(dir,'fake-compactions'))?fs.readFileSync(path.join(dir,'fake-compactions'),'utf8').trim().split('\n').map(l=>JSON.parse(l)):[];
@@ -49,7 +49,7 @@ test('the defaults are Claude Code\'s: 200K tokens, 54 minutes of a one-hour cac
  assert.equal(idleEligible(r,0),false);
 });
 test('settings.json turns idle compaction off or moves its threshold, to no less than 100K',t=>{
- const dir=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bridge-idle-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bridge-idle-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100}));
  const file=path.join(dir,'settings.json');
  assert.deepEqual(idleSettings(file),{});
  for(const [settings,expected] of [[{idleCompaction:false},{minTokens:0}],[{idleCompactMinTokens:300000},{minTokens:300000}],[{idleCompactMinTokens:5000},{minTokens:100000}],[{idleCompaction:true},{}],[null,{}],['{not json',{}]]) {
@@ -200,7 +200,7 @@ test('turns keep slash commands off, and a compaction Claude Code refuses change
  assert.equal(args(two).resume,original);assert.equal(args(two).slashCommands,false);
 });
 test('idle candidates survive a restart unless the thread moved on',async t=>{
- const dir=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bridge-idle-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bridge-idle-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:30,retryDelay:100}));
  const first=await startBridge({stateDir:dir,token:'fixture-secret',port:0,claude:fixture,idleCompaction:{minTokens:10}});
  const post=(thread,body,headers={})=>fetch(first.url+'/v1/responses',{method:'POST',headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json','thread-id':thread,...headers},body:JSON.stringify(body)}).then(r=>r.text());
  await post('stays',request('hello'));await post('moved',request('hello'));

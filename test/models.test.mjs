@@ -117,7 +117,7 @@ test('the bridge and the Python setup build the same catalog entries and names',
  const template={slug:'gpt-fixture',tool_mode:'code_mode_only',priority:7,input_modalities:['text','image'],model_messages:{instructions_template:'You are Codex, a coding agent.\nRules.'},service_tiers:['flex']};
  const started={'claude-fable':'claude-fable-5-5','claude-haiku':'claude-haiku-5-20261101'};
  const script='import json,sys\nsys.path.insert(0,"scripts")\nfrom sync_runtime import model_catalog\nfrom bridge_config import load_models\nprint(json.dumps(model_catalog(json.loads(sys.argv[1]),load_models(),json.loads(sys.argv[2]))))';
- const python=JSON.parse(execFileSync('python3',['-c',script,JSON.stringify(template),JSON.stringify(started)],{cwd:new URL('..',import.meta.url),encoding:'utf8'}));
+ const python=JSON.parse(execFileSync(process.platform==='win32'?'python':'python3',['-c',script,JSON.stringify(template),JSON.stringify(started)],{cwd:new URL('..',import.meta.url),encoding:'utf8'}));
  const node=catalogEntries(template,labeled(loadModels(),new Map(Object.entries(started))));
  assert.deepEqual(node,python);
  assert.deepEqual(node.map(m=>m.display_name),['Claude Fable 5.5','Claude Opus 5.5','Claude Sonnet 5.5','Claude Haiku 5']);

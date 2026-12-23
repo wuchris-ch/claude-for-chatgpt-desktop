@@ -1,6 +1,5 @@
 import http from 'node:http';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {timingSafeEqual, createHmac} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
@@ -11,6 +10,7 @@ import {createGateway, gatewayPath, BRIDGE_CHECKPOINT, GATEWAY_UPSTREAM} from '.
 import {digest, openCheckpoint, sealCheckpoint, checkpointText, validateRequestOptions, runModelFor, helperModelFor, isTitleRequest, outputSchema, ResponseStream} from './protocol.mjs';
 import {loadModels, effortFor, labelFor} from './models.mjs';
 import {parseJson, MAX_REQUEST_BYTES} from './large-json.mjs';
+import {host} from './platform/index.mjs';
 const VERSION=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
 const TOO_LARGE='This chat is over 1 GiB with its images, more than the bridge reads. Continue in a new chat.';
 const tooLarge=error=>error.code==='ERR_BUFFER_TOO_LARGE'||error instanceof RangeError?Object.assign(new Error(TOO_LARGE),{statusCode:413}):error;
@@ -37,13 +37,13 @@ export function keyedPath(pathname,key) {
 
 // CLAUDE_BIN wins; otherwise the first executable `claude` on PATH, then the
 // usual install locations, which a LaunchAgent's short PATH can miss.
-export const CLAUDE_FALLBACK_DIRS=[path.join(os.homedir(),'.local/bin'),'/opt/homebrew/bin','/usr/local/bin'];
+export const CLAUDE_FALLBACK_DIRS=host.CLAUDE_FALLBACK_DIRS;
 export function findClaude(env=process.env,fallbacks=CLAUDE_FALLBACK_DIRS) {
   if(env.CLAUDE_BIN)return env.CLAUDE_BIN;
   const dirs=[...(env.PATH??'').split(path.delimiter),...fallbacks];
   for(const dir of dirs.filter(Boolean)) {
-    const file=path.join(dir,'claude');
-    try{fs.accessSync(file,fs.constants.X_OK);if(fs.statSync(file).isFile())return file;}catch{}
+    const file=host.claudeIn(dir);
+    if(file)return file;
   }
   throw new Error('Claude Code was not found. Install it from https://code.claude.com/docs/en/setup or set CLAUDE_BIN to its path.');
 }
@@ -174,7 +174,7 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
   bridge.modelStarted=(slug,id)=>{
     if(bridge.startedModels.get(slug)===id)return;
     bridge.startedModels.set(slug,id);
-    try{const temp=startedFile+'.tmp';fs.writeFileSync(temp,JSON.stringify(Object.fromEntries(bridge.startedModels),null,2),{mode:0o600});fs.renameSync(temp,startedFile);}
+    try{const temp=startedFile+'.tmp';fs.writeFileSync(temp,JSON.stringify(Object.fromEntries(bridge.startedModels),null,2),{mode:0o600});host.replaceFile(temp,startedFile);}
     catch(error){log('started_models_persist_error',{message:error.message});}
   };
   bridge.label=model=>labelFor(model,bridge.startedModels.get(model.slug));
@@ -275,7 +275,7 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
     bridge.log('request',{thread,model:model.slug,...(model!==asked?{title_for:asked.slug}:{}),...(listed?{}:{helper_for:String(body.model).slice(0,64)}),source,request_kind:kind,picker:req.gateway??false,app_provider:!!req.appProvider,window:metadata.window_number,tools:body.tools?.length,items:body.input.length,...(body.__bridge_subagent?{subagent:true}:{})});
     if(!bridge.sessions.has(key))bridge.sessions.set(key,new Session(bridge,key));
     await bridge.sessions.get(key).accept(body,res,frames=>{
-      try{const temp=cacheFile+'.tmp';fs.writeFileSync(temp,sealCheckpoint(frames,token),{mode:0o600});fs.renameSync(temp,cacheFile);}
+      try{const temp=cacheFile+'.tmp';fs.writeFileSync(temp,sealCheckpoint(frames,token),{mode:0o600});host.replaceFile(temp,cacheFile);}
       catch(error){bridge.log('cache_persist_error',{message:error.message});}
     });
   }
@@ -314,6 +314,8 @@ export async function startBridge({stateDir,token,port=DEFAULT_PORT,claude=null,
         if(!bridge.webSearch)return json(res,404,{error:{message:'Web search is turned off for this bridge. Run setup again with --web-search to turn it on.'}});
         return await search(req,res,{keyed:!!req.appProvider});
       }
+      // Only the token opens this, not the key in the app's own config.toml.
+      if(req.method==='POST'&&url.pathname==='/shutdown'&&host.localShutdown&&bridge.shutdown&&!req.appProvider){res.on('finish',()=>bridge.shutdown());return json(res,202,{status:'stopping'});}
       let body;
       if(req.method==='POST') {
         const bytes=decode(await readBody(req),req.headers['content-encoding']);
@@ -399,5 +401,10 @@ if(process.argv[1]===fileURLToPath(import.meta.url)) {
     webSearch:process.env.CLAUDE_BRIDGE_WEB_SEARCH==='1',gatewayKey,gatewayUpstream:process.env.CLAUDE_BRIDGE_GATEWAY_UPSTREAM||GATEWAY_UPSTREAM,idleCompaction:idleSettings(path.join(runtime,'settings.json')),
     log:(event,data)=>process.stdout.write(JSON.stringify({time:new Date().toISOString(),event,...data})+'\n')});
   fs.writeFileSync(path.join(runtime,'bridge.pid'),String(process.pid),{mode:0o600});
-  for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>bridge.close().then(()=>process.exit(0)));
+  let stopping=null;
+  const stop=()=>stopping??=bridge.close().then(()=>process.exit(0));
+  for(const signal of host.STOP_SIGNALS)process.on(signal,stop);
+  bridge.shutdown=stop;
+  // Started by the Windows service, which has gone if its channel closes.
+  if(process.channel)process.on('disconnect',stop);
 }
