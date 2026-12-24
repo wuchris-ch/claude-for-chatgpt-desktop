@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {ListToolsRequestSchema, CallToolRequestSchema} from '@modelcontextprotocol/sdk/types.js';
-import {digest, thinkingKind, isCheckpoint, isAgentsRefresh, normalizeTools, mcpResult, systemPrompt, userInput, fitReplay, fitReplayBytes, replayEstimate, replayImageNote, asPrompt, mergeText, steeringPrompt, isResult, isCallResult, isHostCall, isIncoming, newNotes, inputKey, historyItems, historyStamp, historyMarks, historyDifference, extendsHistory, historyEnd, afterStop, stoppedTurnNote, resumeAfterStop, resampledSteer, userStopped, userTurn, timeNote, goalToolNote, otherModelTurns, otherModelAfterStop, OTHER_MODEL_NOTE, outputSchema, ResponseStream, CompactionStream, COMPACTION_REQUEST, COMPLETION_ONLY, COMPLETION_CONTINUE_NOTE, checkpointPrompt, checkpointWithLater, compactLimit, afterWithdrawn, steerItems, loudLines, PLAN_LIMIT_ERRORS, planLimitNote, isSafetyFlag, safetyFlagNote, API_FAILED, CLAUDE_EXITED} from './protocol.mjs';
+import {digest, thinkingKind, isCheckpoint, isAgentsRefresh, normalizeTools, mcpResult, systemPrompt, userInput, fitReplay, fitReplayBytes, replayEstimate, replayImageNote, asPrompt, mergeText, steeringPrompt, isResult, isCallResult, isHostCall, isIncoming, newNotes, inputKey, historyItems, historyStamp, historyMarks, historyDifference, extendsHistory, historyEnd, afterStop, stoppedTurnNote, resumeAfterStop, resampledSteer, userStopped, userTurn, timeNote, goalToolNote, otherModelTurns, otherModelAfterStop, OTHER_MODEL_NOTE, outputSchema, ResponseStream, CompactionStream, COMPACTION_REQUEST, COMPLETION_ONLY, COMPLETION_CONTINUE_NOTE, checkpointPrompt, checkpointWithLater, compactLimit, afterWithdrawn, steerItems, loudLines, PLAN_LIMIT_ERRORS, planLimitNote, isSafetyFlag, safetyFlagNote, API_FAILED, CLAUDE_EXITED, PLAN_RESET, NO_CREDIT, noCreditNote} from './protocol.mjs';
 import {effortFor, labelFor, startedModelMatches} from './models.mjs';
 import {boundToolImages, assertModelInputFits} from './image-history.mjs';
 import {host} from './platform/index.mjs';
@@ -649,6 +649,15 @@ export class Session {
       (body.input.some(x=>isIncoming(x)&&!this.pendingSeen.includes(inputKey(x)))||newNotes(body.input,this.record.history).length))) {
       this.cancel('tool_cycle_interrupted');await this.exiting;await this.resumeOrRecover(body);
     }
+    // A turn keeps the credential it started with. At a plan limit it moves to
+    // the API key, and the limit can reset long before the turn ends: on
+    // December 24, 2026 one ran on the key for 100 minutes after the reset,
+    // until the key had no credit. So a turn goes back to the plan with the
+    // next tool results, as a stopped turn resumes.
+    if(this.child&&!superseded&&this.planIsBack(body)) {
+      this.log('plan_limit_reset',{model:model.slug});
+      this.cancel(PLAN_RESET);await this.exiting;await this.resumeOrRecover(body);
+    }
     const originalInput=body.input;
     const bounded=boundToolImages(originalInput,this.record.imageCutoff??0,this.record.userImageCutoff??0,Buffer.byteLength(JSON.stringify({...body,input:[]})));
     if((bounded.cutoff!==(this.record.imageCutoff??0)||bounded.userCutoff!==(this.record.userImageCutoff??0))&&(this.child||this.record.started||this.resumeItems))await this.reset('image_history_bounded');
@@ -1087,6 +1096,11 @@ export class Session {
           return;
         }
         if(this.planLimit&&this.auth!=='api_key'&&this.continueAtLimit(said))return;
+        const until=this.bridge.planLimits.get(this.runModel.claude_model)??0;
+        if(NO_CREDIT.test(said)&&this.auth==='api_key'&&this.bridge.auth.mode!=='api_key'&&until>Date.now()) {
+          this.log('limit_key_no_credit',{model:this.runModel.slug,until:new Date(until).toISOString()});
+          throw new Error(noCreditNote(this.runModel,until,said));
+        }
         if(isSafetyFlag(said)&&!(this.stream instanceof CompactionStream)) {
           this.log('safety_flag',{model:this.runModel.slug});
           throw new Error(safetyFlagNote(this.runModel,this.bridge.models,said));
@@ -1148,6 +1162,13 @@ export class Session {
     this.limitRetry=true;
     const child=this.child;this.exiting=this.childDone;child.stdin.end();this.reap(child);
     return true;
+  }
+  // Whether this turn runs on the key only because of a limit that has reset,
+  // and nothing would be lost by restarting it: every call has its result.
+  planIsBack(body) {
+    if(!ranOnKey(this.bridge,this.auth)||this.bridge.auth.mode==='api_key'||planLimited(this.bridge,this.runModel))return false;
+    const waiting=this.nativeCalls.filter(c=>!this.record.delivered?.includes(c.id));
+    return waiting.length>0&&waiting.every(c=>c.emitted&&!c.tool.local&&body.input.some(x=>isResult(x)&&x.call_id===c.id));
   }
   // Claude Code reports the plan's limits after each request. The log gets a
   // line when a window's use moves by a whole percent or its status changes.
