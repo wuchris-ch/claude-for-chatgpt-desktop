@@ -311,6 +311,7 @@ input.on('line',async line=>{
   try {result=await(early??client.callTool({name:'exec',arguments:args},undefined,request.includes('timeout-tool')?{timeout:150}:{signal:abort.signal}));}
   catch(error){busy=false;if(abort.signal.aborted)return;text('NATIVE RETRY THAT MUST NOT BE LOST');return;}
   busy=false;
+  if(fs.existsSync(besidePrompt('fake-no-credit'))&&process.env.ANTHROPIC_API_KEY){const said='Credit balance is too low \u00b7 Add funds: clau.de/add-funds';send({type:'assistant',uuid:randomUUID(),error:'billing_error',message:{model:'<synthetic>',content:[{type:'text',text:said}]}});send({type:'result',subtype:'success',is_error:true,api_error_status:400,result:said,modelUsage:{},permission_denials:[]});return;}
   if(request.includes('tool-then-limit')&&!process.env.ANTHROPIC_API_KEY){planLimit(request);return;}
   if(request.includes('tool-then-api-error')){if(!request.includes('unstarted'))attachQueued();apiError(429);return;}
   if(request.includes('stop-after-tool')) {process.on('SIGINT',()=>setTimeout(()=>process.exit(130),250));start();event({type:'content_block_start',index:0,content_block:{type:'text',text:'waiting after tool'}});return;}

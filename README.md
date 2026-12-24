@@ -338,7 +338,7 @@ On a Mac, two optional lines in `settings.json` in the runtime folder each name 
  "authTokenCommand": "security find-generic-password -s 'My Claude token' -w"}
 ```
 
-- `limitApiKeyCommand` prints an Anthropic API key. When your plan reaches a limit, the turn continues on the key in the same reply, and the model stays on it until the limit resets. API use is billed separately from your plan.
+- `limitApiKeyCommand` prints an Anthropic API key. When your plan reaches a limit, the turn continues on the key in the same reply, and the model stays on it until the limit resets. A turn that is still running then goes back to your plan with its next tool result, which loads the chat into your plan's cache once. API use is billed separately from your plan.
 - `authTokenCommand` prints a token from `claude setup-token`, which Claude Code uses in place of its saved login. A sign-in elsewhere then does not affect the bridge.
 - The bridge runs the command each time it starts Claude Code and keeps the result in memory only. Restart the bridge after a change to `settings.json` (`python3 scripts/install.py`).
 

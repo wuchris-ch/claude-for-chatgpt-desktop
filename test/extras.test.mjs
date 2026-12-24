@@ -172,6 +172,40 @@ test('a plan limit after a tool result, and one in a compaction, continue on the
  assert.match(openCheckpoint(output(summary).at(-1).encrypted_content,TOKEN),/^FORK /);
  assert.deepEqual(other.lines('fake-auth').map(x=>x.key),[null,null,'sk-ant-fixture']);
 });
+test('a turn on the API key goes back to the plan with the first tool result after the limit resets',async t=>{
+ const {b,post,turn,lines,logs,starts}=await setup(t,{auth:KEYED});b.planLimits.set(OPUS,Date.now()+60*MINUTE);
+ const first=request('invoke-tool abort-on-sigint');const call=output(await post(first))[0];
+ assert.equal(starts().at(-1).auth,'api_key');b.planLimits.set(OPUS,Date.now()-1);
+ const next={...first,input:[...first.input,call,{type:'custom_tool_call_output',call_id:call.call_id,output:'build id B-7731'},user('and one more thing','user2')]};
+ const text=await turn(next);assert.equal(failure(text),undefined);
+ // Claude gets the result and the message once, in the same native session, and is told why the call looks rejected.
+ const resumed=JSON.parse(output(text).at(-1).content[0].text.replace(/^RESUMED /,''));
+ assert.ok(resumed.resume);assert.equal(resumed.request.split('build id B-7731').length,2);assert.equal(resumed.request.split('and one more thing').length,2);
+ assert.match(resumed.request,/switch how it is billed.*The user did not reject, stop or interrupt anything/);
+ assert.deepEqual(lines('fake-auth').map(x=>x.key?'key':'plan'),['key','plan']);
+ assert.equal(logs.filter(x=>x.event==='plan_limit_reset').length,1);assert.equal(logs.filter(x=>x.event==='tool_call').length,1);
+ assert.equal(logs.some(x=>['error','history_import','interrupted_turn_recovery','history_branch_rebuilt'].includes(x.event)),false);
+ // The next message finds a finished turn on the plan.
+ const after=await turn({...next,input:[...next.input,...output(text),user('hello again','user3')]});assert.equal(failure(after),undefined);assert.equal(starts().at(-1).auth,'auth_token');
+});
+test('a turn stays on the API key while the limit holds, and in API key mode',async t=>{
+ const {b,post,turn,logs,starts}=await setup(t,{auth:KEYED});b.planLimits.set(OPUS,Date.now()+60*MINUTE);
+ const first=request('invoke-tool');const call=output(await post(first))[0];
+ const result={type:'custom_tool_call_output',call_id:call.call_id,output:'ok'};
+ assert.match(said(await turn({...first,input:[...first.input,call,result]})),/RESULT/);
+ assert.equal(starts().length,1);assert.equal(logs.some(x=>x.event==='plan_limit_reset'),false);
+ const keyed=await setup(t,{auth:{mode:'api_key',apiKey:()=>'sk-ant-fixture'}});const again=output(await keyed.post(first))[0];
+ assert.match(said(await keyed.turn({...first,input:[...first.input,again,{...result,call_id:again.call_id}]})),/RESULT/);
+ assert.equal(keyed.starts().length,1);
+});
+test('a key without credit at a plan limit says when the plan resets, and the chat goes on there',async t=>{
+ const {b,dir,post,turn,logs,starts}=await setup(t,{auth:KEYED});b.planLimits.set(OPUS,Date.now()+60*MINUTE);fs.writeFileSync(path.join(dir,'fake-no-credit'),'');
+ const first=request('invoke-tool');const call=output(await post(first))[0];
+ const next={...first,input:[...first.input,call,{type:'custom_tool_call_output',call_id:call.call_id,output:'ok'}]};
+ assert.match(failure(await turn(next)),/^Claude Opus 5\.6 is at your plan's limit until \w+day at .*no credit left\. Send a message after that time.*Credit balance is too low/s);
+ assert.equal(logs.filter(x=>x.event==='limit_key_no_credit').length,1);b.planLimits.set(OPUS,Date.now()-1);
+ assert.match(said(await turn({...next,input:[...next.input,user('continue','user2')]})),/RESUMED/);assert.equal(starts().at(-1).auth,'auth_token');
+});
 test('a model the key cannot run stops at a plan limit with a note, and another model resumes the turn',async t=>{
  const {b,turn,lines,logs}=await setup(t,{auth:KEYED});const first=request('credits-limit hello','user1',MYTHOS);
  assert.match(failure(await turn(first)),/^Claude Mythos 5\.2 reached the weekly allowance that Fable and Mythos share, which resets \w+day at .*cannot run Claude Mythos 5\.2, so the turn stopped\. To continue before then, switch this chat to Claude Fable 5\.2 or Claude Opus 5\.6\./);

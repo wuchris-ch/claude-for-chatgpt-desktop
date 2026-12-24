@@ -141,6 +141,15 @@ export function planLimitNote(model, models, info, said, {now=Date.now(), timeZo
   const others=models.list.filter(m=>m!==model&&m.api_key!==false&&!m.runner).slice(0,2).map(m=>m.display_name);
   return `${model.display_name} reached ${LIMIT_NAMES[info?.rateLimitType]??'a plan limit'}${resets}. The bridge's API key cannot run ${model.display_name}, so the turn stopped. To continue${resets?' before then':''}, switch this chat to ${others.join(' or ')||'another model'}.\n\n${said}`;
 }
+// The key took over at a plan limit and has no credit left. The API's own
+// message names only the key, and the plan works again after the reset.
+export const NO_CREDIT = /credit balance is too low/i;
+export function noCreditNote(model, until, said, {timeZone}={}) {
+  const part=options=>new Intl.DateTimeFormat('en-US',{timeZone,...options}).format(until).replace(/\u202f/g,' ');
+  return `${model.display_name} is at your plan's limit until ${part({weekday:'long'})} at ${part({hour:'numeric',minute:'2-digit',timeZoneName:'short'})}, and the API key that took over has no credit left. Send a message after that time to continue on your plan, or add credit to the key.
+
+${said}`;
+}
 
 // A checkpoint belongs to the bridge, not to one model, so a thread can switch
 // between Claude models and still continue from it.
@@ -429,6 +438,9 @@ export function afterWithdrawn(input, stamp, seen = []) {
 // as when a restart signals it before the bridge.
 export const API_FAILED = 'api_error';
 export const CLAUDE_EXITED = 'claude_exited';
+// The plan's limit reset while a turn ran on the API key, and the bridge moved
+// the turn back to the plan.
+export const PLAN_RESET = 'plan_limit_reset';
 const RESTART = 'Bridge shutting down.';
 // Claude Code marks a stopped turn's unanswered tool calls as rejected by the
 // user and the turn as interrupted by the user. When the host or a restart
@@ -439,7 +451,7 @@ const STOP_MARKS='The user did not reject, stop or interrupt anything. Claude Co
 // The desktop notes a Stop as <turn_aborted>. A restart can cut off a turn the
 // user had already stopped, and then the user did stop it.
 export const userStopped = items => items.some(x => isDeveloper(x) && contentBlocks(x.content).some(c => c.text?.includes('<turn_aborted')));
-const hostStopped = (items, reason) => ['compacted_mid_turn', RESTART, CLAUDE_EXITED].includes(reason) && !userStopped(items);
+const hostStopped = (items, reason) => ['compacted_mid_turn', RESTART, CLAUDE_EXITED, PLAN_RESET].includes(reason) && !userStopped(items);
 // Claude Code answers the call it was waiting on with an error such as "MCP
 // server is not connected" when it is terminated, or as rejected when it is
 // interrupted.
@@ -453,7 +465,7 @@ export function stoppedTurnNote(items, {reason, sent = 0, status}) {
     return [{type: 'text', text: `<turn_stopped>Your turn here ${failedNote({status})}${ran ? ' The host ran each tool call whose output follows.' : ''} The checkpoint should record the task as still in progress, continuing from here.</turn_stopped>`}];
   if (!hostStopped(items, reason))
     return ran ? [{type: 'text', text: '<turn_stopped>Your turn was stopped before it finished. A tool call shown as rejected or interrupted ran in the host if output for it follows.</turn_stopped>'}] : [];
-  const parts = [reason === 'compacted_mid_turn' ? 'The host paused your turn here to compact the conversation.' : reason === CLAUDE_EXITED ? 'Your turn was cut off here. '+EXIT_MARKS : 'Your turn was cut off here by a bridge restart.', ...(reason === CLAUDE_EXITED ? [] : [STOP_MARKS])];
+  const parts = [reason === 'compacted_mid_turn' ? 'The host paused your turn here to compact the conversation.' : reason === CLAUDE_EXITED ? 'Your turn was cut off here. '+EXIT_MARKS : reason === PLAN_RESET ? 'The bridge restarted your turn here to switch how it is billed.' : 'Your turn was cut off here by a bridge restart.', ...(reason === CLAUDE_EXITED ? [] : [STOP_MARKS])];
   if (ran) parts.push('The host ran each tool call whose output follows, so that output is the call\'s normal result.');
   if (ran < sent) parts.push('A call shown as rejected with no output here may have run in part or in full, so the checkpoint should say to check its effects before relying on it or running it again.');
   parts.push('The checkpoint should leave out the pause and these marks, and record the task as still in progress, continuing from here.');
@@ -479,6 +491,7 @@ export function resumeAfterStop(items, {reason, sent = 0, status}, {more = false
     : !hostStopped(items, reason) ? 'Your previous turn was stopped before it finished.'
     : reason === CLAUDE_EXITED ? 'Your previous turn was cut off. '+EXIT_MARKS
     : reason === 'compacted_mid_turn' ? 'Your previous turn was paused for a compaction that did not finish. '+STOP_MARKS
+    : reason === PLAN_RESET ? 'The bridge restarted this turn to switch how it is billed, and it goes on here. The user sees one unbroken reply, so there is no need to mention it. '+STOP_MARKS
     : 'Your previous turn was cut off by a bridge restart. '+STOP_MARKS];
   if (items.some(isCallResult)) parts.push('A tool call shown as rejected or interrupted may still have run in the host. The output the host recorded follows.');
   else if (sent) parts.push('A tool call shown as rejected had already reached the host, which may have run it in part or in full. Check its effects before relying on it or running it again.');
