@@ -169,14 +169,14 @@ test('the tail stops at the current message, keeps user text that starts with a 
 });
 
 test('a Stop ends a running search',async t=>{
-  let closed=null;
-  const {bridge,logs}=await setup(t,{search:(req,res)=>{req.socket.on('close',()=>{closed??=Date.now();});setTimeout(()=>{if(!res.destroyed){res.writeHead(200,{'Content-Type':'application/json'});res.end('{"output":"too late"}');}},8000);}});
+  let started=false,closed=null;
+  const {bridge,logs}=await setup(t,{search:(req,res)=>{started=true;req.socket.on('close',()=>{closed??=Date.now();});setTimeout(()=>{if(!res.destroyed){res.writeHead(200,{'Content-Type':'application/json'});res.end('{"output":"too late"}');}},8000);}});
   const abort=new AbortController();
   const response=await fetch(bridge.url+'/g/'+KEY+'/backend-api/codex/responses',{method:'POST',signal:abort.signal,headers:{'Authorization':TOKEN,'Content-Type':'application/json','thread-id':'thread-stop'},
     body:JSON.stringify({model:'claude-opus',stream:true,input:[user('web-search-tool','u1')],tools:[exec,webSearch]})});
   const reader=response.body.getReader();
-  for(let i=0;i<100&&!logs.some(x=>x.event==='tool_call'||x.event==='claude_ready');i++)await new Promise(r=>setTimeout(r,20));
-  await new Promise(r=>setTimeout(r,300));const stopped=Date.now();abort.abort();await reader.read().catch(()=>{});
+  for(let i=0;i<1000&&!started;i++)await new Promise(r=>setTimeout(r,20));
+  assert.ok(started,'the search never started');const stopped=Date.now();abort.abort();await reader.read().catch(()=>{});
   for(let i=0;i<150&&!logs.some(x=>x.event==='bridge_search');i++)await new Promise(r=>setTimeout(r,20));
   assert.ok(closed&&closed-stopped<2000,'the search request was not ended by the Stop');
   assert.notEqual(logs.find(x=>x.event==='bridge_search')?.status,200);
