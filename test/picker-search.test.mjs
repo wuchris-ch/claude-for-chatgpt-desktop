@@ -177,7 +177,7 @@ test('a Stop ends a running search',async t=>{
   const reader=response.body.getReader();
   for(let i=0;i<1000&&!started;i++)await new Promise(r=>setTimeout(r,20));
   assert.ok(started,'the search never started');const stopped=Date.now();abort.abort();await reader.read().catch(()=>{});
-  for(let i=0;i<150&&!logs.some(x=>x.event==='bridge_search');i++)await new Promise(r=>setTimeout(r,20));
+  for(let i=0;i<150&&!(closed&&logs.some(x=>x.event==='bridge_search'));i++)await new Promise(r=>setTimeout(r,20));
   assert.ok(closed&&closed-stopped<2000,'the search request was not ended by the Stop');
   assert.notEqual(logs.find(x=>x.event==='bridge_search')?.status,200);
 });
