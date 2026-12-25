@@ -433,6 +433,50 @@ test('a tool call the desktop never answers is stopped after the wait limit and 
  assert.match(report.request,/stopped before it finished.*output the host recorded follows.*ran late: 99/);
  assert.ok(logs.some(x=>x.event==='stopped_turn_resumed'&&x.reason==='The desktop never returned a tool result.'&&x.items===1));
 });
+// The desktop's history file of the thread the tests use, with one line per entry.
+const historyOf=(t,folder='sessions')=>{
+ const home=fs.mkdtempSync(path.join(os.tmpdir(),'claude-bridge-home-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+ const day=path.join(home,folder,'2026','12','24');fs.mkdirSync(day,{recursive:true});
+ const file=path.join(day,'rollout-2026-12-24T10-00-00-fixture.jsonl');
+ return {home,file,write:(...entries)=>fs.writeFileSync(file,entries.map(x=>JSON.stringify(x)+'\n').join(''))};
+};
+const abortedAt=ms=>({timestamp:new Date(ms).toISOString(),type:'event_msg',payload:{type:'turn_aborted',reason:'interrupted'}});
+for(const [name,profile,folder] of [['a Stop','pickerHome','sessions'],['a Stop in the separate window','codexHome','sessions'],['archiving the chat','pickerHome','archived_sessions']])
+ test(name+' while a tool runs ends the waiting session, and the next message resumes it',async t=>{
+  const history=historyOf(t,folder);const {post,logs,dir,b}=await setup(t,{[profile]:history.home});const first=request('invoke-tool');
+  const call=output(await(await post(first)).text())[0],session=[...b.sessions.values()][0];
+  // An earlier Stop, and the same words in a tool's output, end nothing.
+  const words={timestamp:new Date(Date.now()+1000).toISOString(),type:'response_item',payload:{type:'custom_tool_call_output',output:JSON.stringify(abortedAt(Date.now()+1000))}};
+  history.write(abortedAt(session.lastUsed-1000),words);
+  await evictIdleSessions(b,Date.now()+31000);assert.ok(session.child);
+  history.write(abortedAt(session.lastUsed-1000),abortedAt(session.lastUsed+5),words);
+  await evictIdleSessions(b,Date.now()+20000);assert.ok(session.child);
+  await evictIdleSessions(b,Date.now()+31000);
+  assert.equal(session.child,null);assert.equal(logs.filter(x=>x.event==='host_turn_left').length,1);assert.equal(logs.some(x=>x.event==='error'),false);
+  const health=await(await fetch(b.url+'/health',{headers:{Authorization:'Bearer fixture-secret'}})).json();assert.equal(health.active_sessions,0);
+  const note={type:'message',role:'developer',content:[{type:'input_text',text:'<turn_aborted>The user interrupted the previous turn.</turn_aborted>'}]};
+  const report=resumed(output(await(await post({...first,input:[...first.input,call,{type:'custom_tool_call_output',call_id:call.call_id,output:'aborted by user'},note,...request('continue after stop','user2').input]})).text()));
+  assert.equal(report.resume,record(dir,logs).claudeId);
+ });
+test('a deleted chat ends its waiting session, and a chat without a history file keeps waiting',async t=>{
+ const history=historyOf(t);const {post,logs,b}=await setup(t,{pickerHome:history.home});
+ await(await post(request('invoke-tool'))).text();const session=[...b.sessions.values()][0];
+ await evictIdleSessions(b,Date.now()+31000);assert.ok(session.child);
+ history.write({timestamp:new Date().toISOString(),type:'session_meta',payload:{}});
+ await evictIdleSessions(b,Date.now()+91000);assert.ok(session.child);
+ fs.unlinkSync(history.file);
+ await evictIdleSessions(b,Date.now()+151000);assert.equal(session.child,null);
+ assert.equal(logs.filter(x=>x.event==='host_turn_left').length,1);
+});
+test('a tool result that arrives while the history is read is not cut off',async t=>{
+ const history=historyOf(t);const {post,logs,b}=await setup(t,{pickerHome:history.home});const first=request('invoke-tool');
+ const call=output(await(await post(first)).text())[0],session=[...b.sessions.values()][0];
+ history.write(abortedAt(session.lastUsed+5));
+ const histories=b.histories;b.histories=thread=>{session.lastUsed+=1;return histories(thread);};
+ await evictIdleSessions(b,Date.now()+31000);assert.ok(session.child);
+ assert.equal(logs.some(x=>x.event==='host_turn_left'),false);
+ assert.match(await(await post({...first,input:[...first.input,call,{type:'custom_tool_call_output',call_id:call.call_id,output:'42'}]})).text(),/42/);
+});
 test('a question card the desktop would not draw is refused with the reason, and a valid card reaches the desktop',async t=>{
  const {post,logs}=await setup(t);
  const thread=id=>({headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json','thread-id':id}});

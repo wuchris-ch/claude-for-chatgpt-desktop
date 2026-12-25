@@ -10,7 +10,7 @@
 // E2E_ONLY=<pattern> runs the steps whose name matches.
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import zlib from 'node:zlib';
 import {spawn,execFileSync} from 'node:child_process';import readline from 'node:readline';
-import {startBridge,idleCompactions} from '../src/server.mjs';
+import {startBridge,idleCompactions,evictIdleSessions} from '../src/server.mjs';
 
 if(!process.argv.includes('--use-my-chatgpt-login')){console.error('This check signs in to OpenAI as you. Add --use-my-chatgpt-login to run it.');process.exit(2);}
 const windows=process.platform==='win32';
@@ -25,7 +25,7 @@ const home=windows?SOURCE:path.join(dir,'codex'),work=path.join(dir,'work');
 for(const d of [home,work])fs.mkdirSync(d,{recursive:true});
 if(!windows)fs.symlinkSync(path.join(SOURCE,'auth.json'),path.join(home,'auth.json'));
 const logs=[],key='picker-live-gateway-key';
-const b=await startBridge({stateDir:path.join(dir,'state'),token:'picker-live-token',port:0,gatewayKey:key,idleCompaction:{minTokens:1000},log:(event,data)=>logs.push({at:Date.now(),event,...data})});
+const b=await startBridge({stateDir:path.join(dir,'state'),token:'picker-live-token',port:0,gatewayKey:key,pickerHome:home,idleCompaction:{minTokens:1000},log:(event,data)=>logs.push({at:Date.now(),event,...data})});
 const settings={model_reasoning_effort:'"low"',approval_policy:'"never"',sandbox_mode:'"workspace-write"',web_search:'"live"',openai_base_url:JSON.stringify(`${b.url}/g/${key}/backend-api/codex`),'features.memories':'false'};
 if(!windows)fs.writeFileSync(path.join(home,'config.toml'),Object.entries(settings).map(([k,v])=>`${k} = ${v}\n`).join(''));
 
@@ -113,6 +113,29 @@ try {
     await again;await call('turn/steer',{threadId:thread,expectedTurnId:s.id,input:input('Also end your final reply with the word DELTA.')});
     const st=(await end).params.turn;const text=notes.slice(from).filter(n=>n.method==='item/completed'&&n.params.item?.type==='agentMessage').map(n=>n.params.item.text).join('\n');
     check('a message sent while Claude works reaches the same turn',st?.status==='completed'&&/DELTA/.test(text)&&/slept/.test(text),text.slice(0,300));
+  });
+  // Windows runs this check with chats that are not saved, so they have no history file.
+  if(!windows)await step('a chat left while a command runs',async()=>{
+    const running=async()=>{
+      const thread=await start(CLAUDE);await turn(thread,'Remember the code GOLF-3071. Reply ok.',CLAUDE);await quiet();
+      const begun=wait(n=>n.method==='item/started'&&n.params.threadId===thread&&n.params.item?.type==='commandExecution');
+      const {turn:t}=await call('turn/start',{threadId:thread,input:input('Run `sleep 40` in your shell, then reply done.')});
+      await begun;await new Promise(r=>setTimeout(r,2000));return {thread,id:t.id};
+    };
+    const look=()=>evictIdleSessions(b,Date.now()+31000);
+    const {thread,id}=await running();
+    await look();check('a running command keeps its session',!!sessionOf(thread).child);
+    const done=finished(thread);await call('turn/interrupt',{threadId:thread,turnId:id});await done;
+    await look();const s=sessionOf(thread);
+    check('a Stop ends the session that waited for the command',!s.child&&seen('host_turn_left').length===1);
+    const [k,c]=[...b.idle.candidates].find(([,x])=>x.thread===thread)??[];
+    for(const other of b.idle.candidates.keys())if(other!==k)b.idle.candidates.delete(other);
+    if(k){await idleCompactions(b,c.cacheAt+54*60000+1);await Promise.all([...b.idle.jobs]);}
+    check('the stopped chat can be compacted while idle',!!s.record.idle?.checkpoint,JSON.stringify(logs.filter(x=>/^idle/.test(x.event)).slice(-2)));
+    const r=await turn(thread,'Which code did I ask you to remember? Reply with only the code.',CLAUDE);
+    check('it goes on after that',r.status==='completed'&&r.text.includes('GOLF-3071'),JSON.stringify([r.error,r.text]).slice(0,300));
+    const other=await running();await call('thread/archive',{threadId:other.thread});await new Promise(r=>setTimeout(r,1000));
+    await look();check('archiving a chat ends its session',!sessionOf(other.thread)?.child&&seen('host_turn_left').length===2);
   });
   await step('images and web search',async()=>{
     const file=path.join(work,'color.png');fs.writeFileSync(file,png([220,20,30]));

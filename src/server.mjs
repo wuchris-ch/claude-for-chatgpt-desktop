@@ -47,14 +47,54 @@ export {findClaude};
 // A host tool call in a thread that is archived, deleted or left after a Stop
 // never returns. Claude Code waited on it until the bridge restarted, holding
 // the session active and blocking idle installs: 3 times from October 1 to 12,
-// 2026, for up to 24 hours. The longest real wait from September 24 to October
-// 13 was 45 minutes over 28,722 calls. A result that arrives later is sent to
-// the resumed session.
+// 2026, for up to 24 hours. The app sends the bridge nothing, but it writes the
+// end of the turn to the chat's history file within milliseconds, also when the
+// chat is archived or the app quits. So a session that waits is ended once its
+// chat's history says so. Without a history file to read, the wait limit ends
+// it: the longest real wait from September 24 to October 13 was 45 minutes over
+// 28,722 calls. A result that arrives later is sent to the resumed session.
+const STOP_CHECK_MS=30000,HISTORY_TAIL=4*1024*1024;
+const isWaiting=session=>!!session.child&&!session.stream&&!session.accepting&&!session.exiting;
+// Whether the history file has a turn ended by the desktop since the given time.
+// A tool's output can hold the same words, so only the desktop's own event counts.
+export async function turnAborted(file,since) {
+  const handle=await fs.promises.open(file,'r');
+  try {
+    const {size}=await handle.stat(),length=Math.min(size,HISTORY_TAIL),buffer=Buffer.alloc(length);
+    const {bytesRead}=await handle.read(buffer,0,length,size-length);
+    for(const line of buffer.toString('utf8',0,bytesRead).split('\n').reverse()) {
+      if(!line.includes('"turn_aborted"'))continue;
+      let entry;try{entry=JSON.parse(line);}catch{continue;}
+      if(entry.type==='event_msg'&&entry.payload?.type==='turn_aborted')return Date.parse(entry.timestamp)>=since;
+    }
+    return false;
+  } finally {await handle.close();}
+}
+async function leftByDesktop(bridge,session) {
+  // Finding the files walks every chat's folder, so a turn does it once, and
+  // again after the chat was archived, which moves them.
+  const known=session.histories??[];
+  const files=known.length&&known.every(file=>fs.existsSync(file))?known:bridge.histories(session.record.thread);
+  // The chat had a history file while this call ran, and it was deleted.
+  if(!files.length)return known.length>0;
+  session.histories=files;
+  for(const file of files)try{if(await turnAborted(file,session.lastUsed))return true;}catch{}
+  return false;
+}
 export async function evictIdleSessions(bridge,now=Date.now()) {
   for(const [key,session] of bridge.sessions) {
-    if(session.child&&!session.stream&&!session.accepting&&!session.exiting&&now-session.lastUsed>=bridge.toolWaitMs) {
+    if(isWaiting(session)&&now-session.lastUsed>=bridge.toolWaitMs) {
       session.log('host_tool_abandoned',{waited_ms:now-session.lastUsed});
       session.cancel('The desktop never returned a tool result.');await session.exiting;continue;
+    }
+    if(isWaiting(session)&&now-session.lastUsed>=STOP_CHECK_MS) {
+      const {child,lastUsed}=session,left=await leftByDesktop(bridge,session);
+      // The next message can arrive while the file is read.
+      if(left&&session.child===child&&session.lastUsed===lastUsed&&isWaiting(session)) {
+        session.log('host_turn_left',{waited_ms:now-lastUsed});
+        session.cancel('The desktop ended the turn.');await session.exiting;
+      }
+      continue;
     }
     if(session.child||session.accepting||session.exiting||session.stream||session.idleJob||now-session.lastUsed<300000)continue;
     bridge.sessions.delete(key);
@@ -158,7 +198,7 @@ export function commandAuth(settings,log=()=>{}) {
 // The desktop names each thread's rollout file, its history across context
 // windows, after the thread id. A thread can continue in a second file named
 // <thread>_<id>.
-export function findRollouts(codexHome,thread) {
+export function findRollouts(codexHome,thread,folder='sessions') {
   if(!codexHome||!thread)return [];
   const found=[];
   const walk=dir=>{
@@ -168,7 +208,7 @@ export function findRollouts(codexHome,thread) {
       else if(entry.name.startsWith('rollout-')&&(entry.name.endsWith(`-${thread}.jsonl`)||entry.name.includes(`-${thread}_`)&&entry.name.endsWith('.jsonl')))found.push(file);
     }
   };
-  try{walk(path.join(codexHome,'sessions'));}catch{return [];}
+  try{walk(path.join(codexHome,folder));}catch{return [];}
   return found.sort((a,b)=>path.basename(a).localeCompare(path.basename(b)));
 }
 
@@ -264,6 +304,8 @@ export async function startBridge({stateDir,codexHome=null,pickerHome=null,token
     for(const home of picker?[pickerHome,codexHome]:[codexHome,pickerHome]){const files=findRollouts(home,thread);if(files.length)return files;}
     return [];
   };
+  // A stopped turn is looked up in both profiles, archived chats included.
+  bridge.histories=thread=>[pickerHome,codexHome].flatMap(home=>['sessions','archived_sessions'].flatMap(folder=>findRollouts(home,thread,folder)));
   // One Claude request: from the separate window (/v1/responses), or from the
   // app's own OpenAI provider in picker mode, over HTTP or WebSocket.
   async function serveClaude(req,res,body) {
