@@ -46,6 +46,25 @@ export function withClaudeModels(list,models) {
   return [...kept,...catalogEntries(template,models,{priorityStart:last+1})];
 }
 
+// The app puts a collaboration payload in encrypted_content even when a
+// local model sent ordinary text. GPT rejects that entire turn. Keep the
+// agent envelope and attribution, changing only the mislabeled text part.
+// Leave OpenAI tokens and other opaque values alone.
+function agentText(item) {
+  if(item?.type!=='agent_message'||!Array.isArray(item.content))return;
+  const [header]=item.content;
+  if(header?.type!=='input_text'||!/^Message Type: [A-Z_]+\r?\n/.test(header.text))return;
+  let changed=false;
+  const content=item.content.map(part=>{
+    const value=part?.encrypted_content;
+    if(part?.type!=='encrypted_content'||typeof value!=='string'||!value||
+       value.startsWith('gAAAA')||/^[A-Za-z0-9_+/=.:-]{80,}$/.test(value))return part;
+    changed=true;
+    return {type:'input_text',text:value};
+  });
+  if(changed)return {...item,content};
+}
+
 // Prepares the input of a GPT-bound request. A Claude checkpoint becomes its
 // plain summary, because only the bridge can open it, and items Claude wrote
 // lose their bridge-made ids, which OpenAI may otherwise look up in storage
@@ -55,21 +74,24 @@ export function withClaudeModels(list,models) {
 // Returns null when nothing changed.
 export function prepareForOpenAI(input,token) {
   if(!Array.isArray(input))return null;
-  let checkpoints=0,ids=0;
+  let checkpoints=0,ids=0,agents=0;
   const out=input.filter(x=>!((x?.type==='web_search_call'&&isBridgeId(x.id)||isCheckpointCall(x))&&++ids)).map(x=>{
     if(['compaction','context_compaction'].includes(x?.type)&&String(x.encrypted_content??'').startsWith(BRIDGE_CHECKPOINT)) {
       checkpoints++;
       return {type:'message',role:'user',content:[{type:'input_text',text:checkpointText(x.encrypted_content,token)}]};
     }
+    const agent=agentText(x);
+    if(agent){agents++;x=agent;}
     if(!isBridgeId(x?.id))return x;
     ids++;
     const {id,...rest}=x;return rest;
   });
-  return checkpoints||ids?{input:out,checkpoints,ids}:null;
+  return checkpoints||ids||agents?{input:out,checkpoints,ids,agents}:null;
 }
 
 function logPrepared(log,prepared,transport) {
   if(prepared.checkpoints)log('checkpoint_opened_for_gpt',{transport});
+  if(prepared.agents)log('agent_text_for_gpt',{transport,items:prepared.agents});
   if(prepared.ids)log('claude_ids_removed_for_gpt',{transport,items:prepared.ids});
 }
 
