@@ -11,7 +11,7 @@ import {fileURLToPath} from 'node:url';
 import {startBridge,idleCompactions,commandAuth,findRollouts} from '../src/server.mjs';
 import {parseModels,loadModels} from '../src/models.mjs';
 import {catalogTag,withClaudeModels,prepareForOpenAI} from '../src/gateway.mjs';
-import {CompactionStream,uid,isBridgeId,openCheckpoint,sealCheckpoint,planLimitNote,safetyFlagNote,transcriptNote,fitReplayBytes,replayBytes} from '../src/protocol.mjs';
+import {CompactionStream,uid,isBridgeId,openCheckpoint,sealCheckpoint,planLimitNote,safetyFlagNote,transcriptNote,fitReplay,fitReplayBytes,replayBytes,replayEstimate,userInput} from '../src/protocol.mjs';
 const fixture=fileURLToPath(new URL('./fake-claude.mjs',import.meta.url));fs.chmodSync(fixture,0o755);
 const TOKEN='fixture-secret',OPUS='claude-opus-5-6',FABLE='claude-fable-5-2',MYTHOS='claude-mythos-5-2',OTHER='other-model',MINUTE=60000;
 const entry=(slug,name,more={})=>({slug,claude_model:slug,display_name:name,efforts:['low','high'],default_effort:'high',context_window:625000,...more});
@@ -124,6 +124,15 @@ test('a runner\'s chat is not compacted on a fork, and its replay fits the longe
  const text=await turn({...first,input:[...first.input,...one,...work,user('NEWEST-REQUEST','user2')]},COMPACT);assert.ok(output(text));
  assert.ok(logs.some(x=>x.event==='compaction_import'&&x.reason==='runner_unsupported'));
  const line=logs.findLast(x=>x.event==='history_import');assert.ok(line.bytes<=20000&&line.outputs_left_out>0,JSON.stringify(line));
+});
+test('what only OpenAI can read in a GPT call takes no room in a replay',()=>{
+ const call=(i,more)=>({type:'custom_tool_call',call_id:'c'+i,name:'exec',input:'step '+i,...more});
+ const secret=i=>({id:'ctc_'+i,status:'completed',encrypted_content:'gAAAA'+'x'.repeat(500),internal_chat_message_metadata_passthrough:{turn_id:'t'+i}});
+ const chat=more=>Array.from({length:200},(_,i)=>[call(i,more(i)),{type:'custom_tool_call_output',call_id:'c'+i,output:'done '+i}]).flat();
+ const plain=chat(()=>({})),sealed=chat(secret);
+ assert.equal(replayEstimate(sealed),replayEstimate(plain));assert.equal(replayBytes(sealed),replayBytes(plain));
+ const fitted=fitReplay(sealed,replayEstimate(plain));assert.equal(fitted.dropped,0);assert.equal(fitted.items,sealed);
+ assert.match(JSON.stringify(userInput([call(1,{...secret(1),status:'failed'})],{replay:true})),/failed/);
 });
 test('a replay fitted in bytes keeps the newest items, with an image as one line',()=>{
  const reply=text=>({type:'message',role:'assistant',content:[{type:'output_text',text}]});
