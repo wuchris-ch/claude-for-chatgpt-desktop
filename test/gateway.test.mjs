@@ -9,7 +9,7 @@ import {zstdCompressSync} from 'node:zlib';
 import {WebSocket, WebSocketServer} from 'ws';
 import {startBridge} from '../src/server.mjs';
 import {sealCheckpoint} from '../src/protocol.mjs';
-import {tagEtag, untagEtag, gatewayPath, withClaudeModels} from '../src/gateway.mjs';
+import {prepareForOpenAI, tagEtag, untagEtag, gatewayPath, withClaudeModels} from '../src/gateway.mjs';
 import {loadModels} from '../src/models.mjs';
 
 const fixture=fileURLToPath(new URL('./fake-claude.mjs',import.meta.url));fs.chmodSync(fixture,0o755);
@@ -369,6 +369,43 @@ test('remote compaction of a Claude thread returns one checkpoint item that GPT 
  const foreign=events(await(await post({model:'claude-opus',stream:true,tools,input:[{type:'compaction',encrypted_content:'gAAAA-openai'},user('echo-input after gpt compaction','u4')]},{'thread-id':'thread-2'})).text()).at(-1).response.output;
  assert.match(JSON.stringify(foreign),/compacted by another model/);
  void sealCheckpoint;
+});
+
+test('only plaintext in a collaboration envelope changes on the way to GPT',()=>{
+ const note=(value,kind='MESSAGE')=>({type:'agent_message',author:'/root/check',recipient:'/root',
+  content:[{type:'input_text',text:'Message Type: '+kind+'\nTask name: /root\nSender: /root/check\nPayload:\n'},
+   {type:'encrypted_content',encrypted_content:value}]});
+ const untouched=[note('gAAAA-native'),note('a'.repeat(300)),note(null),note(''),
+  {type:'agent_message',content:[{type:'encrypted_content',encrypted_content:'outside the envelope'}]},
+  {type:'reasoning',encrypted_content:'opaque'}, {type:'compaction',encrypted_content:'opaque'}];
+ assert.equal(prepareForOpenAI(untouched),null);
+ const input=[...untouched,note('OK'),note('café\n東京','NEW_TASK'),note('done','FINAL_ANSWER')];
+ const before=structuredClone(input),result=prepareForOpenAI(input);
+ assert.equal(result.agents,3);
+ assert.deepEqual(result.input.slice(0,untouched.length),untouched);
+ assert.deepEqual(result.input.slice(-3).map(x=>x.content[1]),['OK','café\n東京','done'].map(text=>({type:'input_text',text})));
+ assert.deepEqual(before,input);
+ assert.equal(prepareForOpenAI(result.input),null);
+});
+
+test('GPT receives the same attributed agent note over HTTP, compaction and WebSocket',async t=>{
+ const {openai,post,base,app,logs}=await setup(t);
+ const header={type:'input_text',text:'Message Type: MESSAGE\nTask name: /root\nSender: /root/check\nPayload:\n'};
+ const id='amsg_01a00000-0000-7000-9000-000000000001';
+ const note={type:'agent_message',id,author:'/root/check',recipient:'/root',content:[header,{type:'encrypted_content',encrypted_content:'The test passed.'}]};
+ const native={...note,id:id.slice(0,-1)+'2',content:[header,{type:'encrypted_content',encrypted_content:'gAAAA-native'}]};
+ const body={model:'gpt-fixture',stream:true,input:[note,native,user('next','u1')]};
+ const expected=[{...note,content:[header,{type:'input_text',text:'The test passed.'}]},native,body.input[2]];
+ await(await post(body)).text();
+ await(await fetch(base+'/responses/compact',{method:'POST',headers:app,body:JSON.stringify(body)})).text();
+ assert.equal(openai.seen.http.length,2);
+ for(const req of openai.seen.http)assert.deepEqual(JSON.parse(req.body.toString()).input,expected);
+ const c=await connect(base.replace('http','ws')+'/responses?v=2',{...app,'OpenAI-Beta':'responses_websockets=v2'});
+ c.ws.send(JSON.stringify({type:'response.create',...body}));
+ await c.next('response.completed');c.ws.close();
+ assert.deepEqual(openai.seen.ws[0].input,expected);
+ assert.deepEqual(logs.filter(x=>x.event==='agent_text_for_gpt').map(x=>[x.transport,x.items]),[['http',1],['http',1],['websocket',1]]);
+ assert.ok(!JSON.stringify(logs).includes('The test passed.'));
 });
 
 test('requests for GPT drop the ids of items Claude wrote and keep every other id',async t=>{

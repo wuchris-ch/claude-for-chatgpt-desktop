@@ -137,6 +137,15 @@ try {
     const other=await running();await call('thread/archive',{threadId:other.thread});await new Promise(r=>setTimeout(r,1000));
     await look();check('archiving a chat ends its session',!sessionOf(other.thread)?.child&&seen('host_turn_left').length===2);
   });
+  await step('GPT reads a bridge agent message',async()=>{
+    const thread=await start(GPT),from=logs.length;
+    const note={type:'agent_message',id:'amsg_01a00000-0000-7000-9000-000000000001',author:'/root/check',recipient:'/root',
+      content:[{type:'input_text',text:'Message Type: MESSAGE\nTask name: /root\nSender: /root/check\nPayload:\n'},
+        {type:'encrypted_content',encrypted_content:'The test code is HOTEL-9283.'}]};
+    await call('thread/inject_items',{threadId:thread,items:[note]});
+    const g=await turn(thread,'What test code did the check agent send? Reply with just the code.',GPT);
+    check('GPT reads the agent note on the first attempt',g.status==='completed'&&g.text.includes('HOTEL-9283')&&seen('agent_text_for_gpt',from).length>0,JSON.stringify([g.error,g.text,logs.slice(from).map(x=>x.event)]).slice(0,500));
+  });
   await step('images and web search',async()=>{
     const file=path.join(work,'color.png');fs.writeFileSync(file,png([220,20,30]));
     const thread=await start(CLAUDE);
