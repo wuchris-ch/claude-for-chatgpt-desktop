@@ -1,5 +1,6 @@
 import {digest, isResult, isCheckpoint} from './protocol.mjs';
 import {jsonBytes} from './large-json.mjs';
+import {listBytes, memo} from './history-memo.mjs';
 
 // Keep a stable window until a high-water mark is reached. Pruning in batches
 // avoids rebuilding the native session after every subsequent screenshot.
@@ -16,10 +17,11 @@ const isImage=c=>c.type==='input_image'||c.type==='image';
 // almost every tool call on November 4, and each fill rebuilt the session.
 const SENT_IMAGE_BYTES=Math.ceil(512000*4/3);
 const rawBytes=c=>Buffer.byteLength(c.image_url??c.data??'');
-const imageBytes=c=>Math.min(rawBytes(c),SENT_IMAGE_BYTES);
 const blocks=item=>Array.isArray(item.output)?item.output:Array.isArray(item.content)?item.content:[];
+// The size of each image in an item, as it arrived and as it is sent.
+const imageSizes=memo(item=>blocks(item).filter(isImage).map(c=>{const raw=rawBytes(c);return {raw,bytes:Math.min(raw,SENT_IMAGE_BYTES)};}));
 // How much smaller the input is once Claude Code has compressed its images.
-const compressed=input=>input.reduce((total,item)=>total+blocks(item).filter(isImage).reduce((t,c)=>t+rawBytes(c)-imageBytes(c),0),0);
+const compressed=input=>input.reduce((total,item)=>total+imageSizes(item).reduce((t,c)=>t+c.raw-c.bytes,0),0);
 const isUserMessage=item=>item.type==='message'&&item.role==='user'&&Array.isArray(item.content);
 // A turn ends with the model's final answer, or with a Stop, which the desktop
 // notes as <turn_aborted>. Commentary and tool calls happen inside the turn.
@@ -44,8 +46,8 @@ export function boundToolImages(input, cutoff=0, userCutoff=0, overhead=0) {
   if(compaction>current)current=Math.max(current,input.findLastIndex((item,position)=>position<compaction&&isUserMessage(item))-1);
   const images=[], userImages=[];
   input.forEach((item,position)=> {
-    if(isResult(item)&&Array.isArray(item.output))for(const c of item.output.filter(isImage))images.push({position,bytes:imageBytes(c)});
-    if(isUserMessage(item)&&position<=current)for(const c of item.content.filter(isImage))userImages.push({position,bytes:imageBytes(c)});
+    if(isResult(item)&&Array.isArray(item.output))for(const {bytes} of imageSizes(item))images.push({position,bytes});
+    if(isUserMessage(item)&&position<=current)for(const {bytes} of imageSizes(item))userImages.push({position,bytes});
   });
   const sum=list=>list.reduce((total,x)=>total+x.bytes,0);
   cutoff=Math.min(cutoff,images.length);userCutoff=Math.min(userCutoff,userImages.length);
@@ -53,7 +55,7 @@ export function boundToolImages(input, cutoff=0, userCutoff=0, overhead=0) {
   if(bytes>HIGH_BYTES||images.length-cutoff>HIGH_COUNT) {
     while(cutoff<images.length-1&&(bytes>LOW_BYTES||images.length-cutoff>LOW_COUNT))bytes-=images[cutoff++].bytes;
   }
-  let total=overhead+jsonBytes(input)-compressed(input)-sum(images.slice(0,cutoff))-sum(userImages.slice(0,userCutoff));
+  let total=overhead+listBytes(input)-compressed(input)-sum(images.slice(0,cutoff))-sum(userImages.slice(0,userCutoff));
   if(total>HIGH_TOTAL) {
     // Past the request window, the oldest earlier image goes first, whether
     // a tool returned it or the user attached it.
@@ -66,10 +68,14 @@ export function boundToolImages(input, cutoff=0, userCutoff=0, overhead=0) {
   }
   let index=0, userIndex=0;
   const bounded=input.map((item,position)=> {
-    if(isResult(item)&&Array.isArray(item.output))return {...item,output:item.output.map(c=> {
-      if(!isImage(c)||index++>=cutoff)return c;
-      return {type:'input_text',text:`[Earlier tool image ${digest(c).slice(0,12)} omitted from model context to bound screenshot history. Its accompanying text is retained; the original image remains in the desktop transcript. Request a fresh image if needed.]`};
-    })};
+    if(isResult(item)&&Array.isArray(item.output)) {
+      const output=item.output.map(c=> {
+        if(!isImage(c)||index++>=cutoff)return c;
+        return {type:'input_text',text:`[Earlier tool image ${digest(c).slice(0,12)} omitted from model context to bound screenshot history. Its accompanying text is retained; the original image remains in the desktop transcript. Request a fresh image if needed.]`};
+      });
+      // The same item while nothing is left out, so its size stays known.
+      return output.every((c,i)=>c===item.output[i])?item:{...item,output};
+    }
     if(isUserMessage(item)&&position<=current&&userIndex<userCutoff)return {...item,content:item.content.map(c=> {
       if(!isImage(c)||userIndex++>=userCutoff)return c;
       return {type:'input_text',text:`[Earlier attached image ${digest(c).slice(0,12)} omitted from model context to keep the request under the size limit. Its surrounding text is retained; the original remains in the desktop transcript.]`};
@@ -81,7 +87,7 @@ export function boundToolImages(input, cutoff=0, userCutoff=0, overhead=0) {
 
 export function assertModelInputFits(body) {
   // Leave room below the native request limit for MCP schemas and framing.
-  if(jsonBytes(body)-compressed(body.input)>24*1024*1024) {
+  if(jsonBytes({...body,input:[]})-2+listBytes(body.input)-compressed(body.input)>24*1024*1024) {
     throw Object.assign(new Error('The model input still exceeds 24 MiB after bounding earlier images. Reduce the current attachment or text batch, or compact the conversation.'),{statusCode:413});
   }
 }

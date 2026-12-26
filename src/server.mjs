@@ -13,6 +13,7 @@ import {createGateway, gatewayPath, BRIDGE_CHECKPOINT, GATEWAY_UPSTREAM} from '.
 import {digest, openCheckpoint, sealCheckpoint, checkpointText, validateRequestOptions, runModelFor, helperModelFor, isTitleRequest, outputSchema, ResponseStream, PREDICTION_SOURCE, SUGGESTIONS_SOURCE, predictionInput, isCheckpointCall} from './protocol.mjs';
 import {loadModels, effortFor, labelFor} from './models.mjs';
 import {parseJson, MAX_REQUEST_BYTES} from './large-json.mjs';
+import {keep, memo, listDigest} from './history-memo.mjs';
 import {host} from './platform/index.mjs';
 import {findClaude} from './platform/find-claude.mjs';
 import {windowWatcher, runLauncher, WINDOW_POLL_MS} from './window.mjs';
@@ -306,6 +307,10 @@ export async function startBridge({stateDir,codexHome=null,pickerHome=null,token
   };
   // A stopped turn is looked up in both profiles, archived chats included.
   bridge.histories=thread=>[pickerHome,codexHome].flatMap(home=>['sessions','archived_sessions'].flatMap(folder=>findRollouts(home,thread,folder)));
+  // A checkpoint written by GPT is encrypted by OpenAI and cannot be read here.
+  const checkpointMessage=memo(x=>({type:'message',id:x.id,role:'user',content:[{type:'input_text',text:String(x.encrypted_content??'').startsWith(BRIDGE_CHECKPOINT)
+    ?checkpointText(x.encrypted_content,token)
+    :'<context_checkpoint>Earlier conversation was compacted by another model. Its summary is encrypted for that model and is not available here; the messages kept after it follow. Ask the user if something important is missing.</context_checkpoint>'}]}));
   // One Claude request: from the separate window (/v1/responses), or from the
   // app's own OpenAI provider in picker mode, over HTTP or WebSocket.
   async function serveClaude(req,res,body) {
@@ -319,6 +324,7 @@ export async function startBridge({stateDir,codexHome=null,pickerHome=null,token
       return json(res,400,{error:{message:`Unknown model ${body.model}. This bridge serves ${models.list.map(m=>m.slug).join(', ')}. There is no fallback model.`}});
     }
     if(!Array.isArray(body.input)||body.stream!==true)return json(res,400,{error:{message:'Streaming Responses requests with an input array are required.'}});
+    keep(body.input);
     // The call that asked the desktop to compact first, and its answer, are
     // the bridge's own (see CHECKPOINT_CALL). Claude never sees them.
     if(body.input.some(isCheckpointCall))body={...body,input:body.input.filter(x=>!isCheckpointCall(x)),__bridge_checkpoint_asked:true};
@@ -353,17 +359,13 @@ export async function startBridge({stateDir,codexHome=null,pickerHome=null,token
     effortFor(model,body.reasoning?.effort);
     const thread=req.headers['thread-id']??req.headers['session-id']??req.headers.session_id??body.prompt_cache_key;
     if(!thread)return json(res,400,{error:{message:'A stable desktop thread identifier is required.'}});
-    const cacheFile=path.join(cacheDir,digest([thread,metadata.context_window_id,metadata.turn_id,kind,body])+'.sealed');
+    const cacheFile=path.join(cacheDir,digest([thread,metadata.context_window_id,metadata.turn_id,kind,{...body,input:null},listDigest(body.input)])+'.sealed');
     let frames=null;
     if(fs.existsSync(cacheFile)&&Date.now()-fs.statSync(cacheFile).mtimeMs<=86400000)try{frames=openCheckpoint(fs.readFileSync(cacheFile,'utf8'),token);}catch{}
     if(frames){bridge.log('response_replayed',{thread});res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});res.end(frames);return;}
     const checkpoints=body.input.filter(x=>x.type==='compaction'||x.type==='context_compaction');
     const checkpointKey=checkpoints.length?digest(checkpoints.at(-1).encrypted_content):'none';
-    // A checkpoint written by GPT is encrypted by OpenAI and cannot be read here.
-    body={...body,input:body.input.map(x=>!['compaction','context_compaction'].includes(x.type)?x
-      :{type:'message',id:x.id,role:'user',content:[{type:'input_text',text:String(x.encrypted_content??'').startsWith(BRIDGE_CHECKPOINT)
-        ?checkpointText(x.encrypted_content,token)
-        :'<context_checkpoint>Earlier conversation was compacted by another model. Its summary is encrypted for that model and is not available here; the messages kept after it follow. Ask the user if something important is missing.</context_checkpoint>'}]})};
+    body={...body,input:body.input.map(x=>!['compaction','context_compaction'].includes(x.type)?x:checkpointMessage(x))};
     if(prediction)body.input=predictionInput(body.input);
     if(kind==='compaction') {body.__bridge_compaction=true;body.tools=[];body.__bridge_transcript=transcripts(thread,!!req.gateway);body.__bridge_turn_key=[thread,metadata.context_window_id??'default','turn',checkpointKey].join(':');}
     body.__bridge_picker=!!req.gateway;body.__bridge_model=model;body.__bridge_thread=thread;body.__bridge_kind=kind;
