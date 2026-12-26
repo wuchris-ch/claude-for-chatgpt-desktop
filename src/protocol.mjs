@@ -2,6 +2,7 @@ import {createHash, randomUUID, randomBytes, createCipheriv, createDecipheriv} f
 import fs from 'node:fs';
 import path from 'node:path';
 import {updateJson} from './large-json.mjs';
+import {memo, memoRun, listDigest} from './history-memo.mjs';
 import {identity, AUTO_COMPACT_SHARE} from './catalog.mjs';
 
 export const digest = value => updateJson(createHash('sha256'), value).digest('hex');
@@ -318,7 +319,8 @@ const stable = value => Array.isArray(value) ? value.map(stable) : value && type
 // call and its result, and history matching does not depend on whether the
 // desktop keeps the item.
 export const isBridgeSearch = item => item.type === 'web_search_call' && isBridgeId(item.id);
-export function semantic(item) {
+export const semantic = memo(comparable);
+function comparable(item) {
   if (['reasoning','compaction_trigger'].includes(item.type) || item.type==='message'&&['system','developer'].includes(item.role) || isBridgeSearch(item)) return null;
   const {id, status, phase, channel, internal_chat_message_metadata_passthrough, ...value} = item;
   if(value.type==='message')value.content=contentBlocks(value.content);
@@ -329,11 +331,11 @@ export function semantic(item) {
   return stable(value);
 }
 export const historyItems = input => input.map(semantic).filter(Boolean);
-export const historyFingerprint = input => digest(historyItems(input));
-export const historyStamp = input => ({length:historyItems(input).length,fingerprint:historyFingerprint(input)});
+export const historyFingerprint = input => listDigest(historyItems(input));
+export const historyStamp = input => {const items=historyItems(input);return {length:items.length,fingerprint:listDigest(items)};};
 export const extendsHistory = (input, stamp) => {
   const history=historyItems(input);
-  return !!stamp && history.length>=stamp.length && digest(history.slice(0,stamp.length))===stamp.fingerprint;
+  return !!stamp && history.length>=stamp.length && listDigest(history.slice(0,stamp.length))===stamp.fingerprint;
 };
 // A session whose history no longer matches the desktop's request is rebuilt
 // from the transcript, which writes the whole prompt cache again. The stamp
@@ -342,7 +344,7 @@ export const extendsHistory = (input, stamp) => {
 // rebuild names the first run that differs and the kinds of items the request
 // has there, never their content.
 export const HISTORY_MARK_SIZE=8;
-const markOf=items=>digest(items).slice(0,10);
+const markOf=memoRun(items=>digest(items).slice(0,10));
 export function historyMarks(input) {
   const items=historyItems(input);const marks=[];
   for(let i=0;i+HISTORY_MARK_SIZE<=items.length;i+=HISTORY_MARK_SIZE)marks.push(markOf(items.slice(i,i+HISTORY_MARK_SIZE)));

@@ -4,6 +4,22 @@ This file records how the bridge was tested and what was measured. The fixture t
 
 Development versions 0.2.0 to 0.2.22 served Claude Opus 5.5 only, in a separate window, so the measurements in the later sections were made on Opus. Version 0.3.0 added Sonnet and Haiku, model selection, API key mode, opt-in web search and picker mode. Version 0.3.1 added Fable and names that carry the model version. Version 0.3.3 moved Haiku to 5.5 and added the one-line installer. Version 0.3.5 brought seven fixes from the separate-window bridge, 0.3.6 fixes found in a review of picker mode, 0.3.7 fixes from an adversarial review of the whole project, 0.3.8 fixes from reviews that drove the app's own runtime, plus resuming instead of rebuilding, and 0.3.9 web search in the picker. Version 0.3.13 moves the separate window's new chats to the app's own provider, 0.3.14 updates dependencies, 0.3.15 brings fixes from a verification pass of the whole project, 0.3.16 reads chats with hundreds of megabytes of screenshots, 0.3.17 trims the screenshots a compaction keeps, 0.3.18 counts images at the size Claude Code sends, 0.3.19 moves the separate window's earlier chats to its provider, 0.3.20 has Claude answer a mid-turn question when it arrives, 0.3.21 shows the progress Claude writes in its thinking, 0.3.22 marks the messages a compaction kept between turns as earlier turns, 0.3.23 compacts idle chats before the prompt cache expires, 0.3.24 tells Claude that the app folds its progress notes when a turn ends, 0.3.25 starts Claude Fable 5.2, 0.3.26 starts a turn again when a message arrives before Claude's first word, 0.3.27 runs chat titles on Haiku, 0.3.28 ends a flagged message with a plain note instead of a retry on an older model, 0.3.29 copies the most capable GPT entry for the Claude models and sends every message to Claude Code as written, 0.3.35 brings the separate-window bridge's fixes since November 24 and what a full pass on real GPT and Claude found, 0.3.36 adds Windows, and 0.3.37 shows a failed Claude turn in the picker at once. The newest checks come first.
 
+## Release 0.3.43, checked December 25, 2026
+
+**Each step of a turn was slow in a chat with many screenshots, and held up the other chats.** A request holds the whole chat. For every step the bridge wrote all of it as JSON and hashed it several times, to match the history, to measure it and to name its replay file. All chats share one process, so the others waited too. The bridge now keeps what it worked out for each item (`src/history-memo.mjs`). The app's WebSocket sends only new items during a turn, so a step reads only those.
+
+Time to compute per step, before the tool result reaches Claude and after the reply, on the histories of real chats (Apple silicon, Node, median of steps 2 to 6)
+
+| Chat | 0.3.42 | 0.3.43 |
+| --- | --- | --- |
+| 135 MB, 288 items | 2,690 ms | 90 ms |
+| 11 MB, 451 items | 219 ms | under 2 ms |
+
+- The first request on a connection still reads everything once, 0.8 s for the 135 MB chat.
+- Saved fingerprints are the same as before, so an update rebuilds no session. `test/history-memo.test.mjs` compares every remembered result with a plain calculation over 2,100 random histories that grow, shrink, change, repeat and reorder.
+- Items of a reply still being written are never remembered. The Node tests also passed with every remembered item frozen, so nothing in them changes one.
+- `node e2e/picker-live.mjs --use-my-chatgpt-login` passed all 32 checks with GPT, Haiku and Sonnet.
+
 ## Release 0.3.42, checked December 25, 2026
 
 **Going back from GPT to Claude sent text that Claude cannot read.** Each GPT tool call in the history carries an `encrypted_content` that only OpenAI can open, and the desktop adds ids and timing. The bridge passed all of it to Claude as part of the call. It now sends the tool's name, its input, its `call_id` and any status other than completed. The size estimate for a rebuilt chat leaves the same fields out, so they no longer push real history out of it.
