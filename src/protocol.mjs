@@ -687,6 +687,12 @@ export function configurationText(x) {
 const REMOVED_NAMESPACES = /Removed deferred tool namespaces:\n((?:- .*(?:\n|$))+)/;
 export const searchConnectorRemoved = text => /search_service|accessing the internet/i.test(REMOVED_NAMESPACES.exec(text)?.[1] ?? '');
 export const SEARCH_STAYS_NOTE = '[Note from the bridge that runs this chat: the search_service change above is about one connector. If your system prompt names a web search tool, that tool still works, even if earlier calls in this chat used another.]';
+// GPT's calls carry an encrypted_content only OpenAI can open, about 500
+// characters and nearly as many tokens each, and the desktop adds ids and
+// timing to every item. Claude can use none of it, so a replay leaves it out.
+// The call_id stays, since it pairs a call with its result.
+// A status other than completed stays too, since it says the call failed.
+const replayedCall=({id,status,encrypted_content,internal_chat_message_metadata_passthrough,...call})=>status&&status!=='completed'?{...call,status}:call;
 // Given the whole input (prefix), the leading developer messages are the
 // system prompt and are skipped. Given only new items, every note is rendered.
 export function userInput(items, {replay = false, prefix = true} = {}) {
@@ -710,13 +716,13 @@ export function userInput(items, {replay = false, prefix = true} = {}) {
     } else if (isResult(x) && replay) {
       out.push({type: 'text', text: `<previous_tool_result call_id="${x.call_id}">`}, ...contentBlocks(x.output), {type: 'text', text: '</previous_tool_result>'});
     } else if (['function_call', 'custom_tool_call'].includes(x.type) && replay) {
-      out.push({type: 'text', text: JSON.stringify({previous_tool_call: x})});
+      out.push({type: 'text', text: JSON.stringify({previous_tool_call: replayedCall(x)})});
     } else if (x.type === 'compaction') {
       throw new Error('Opaque compaction items require a bridge-owned compaction checkpoint.');
     } else if (!['tool_search_call', 'tool_search_output'].includes(x.type)) {
       // Another model's server-side work, such as a GPT web search, is shown
       // as text. Long values such as generated images are left out.
-      out.push({type: 'text', text: JSON.stringify({previous_item: x}, (k, v) => typeof v === 'string' && v.length > 2000 ? `[${v.length} characters left out]` : v)});
+      out.push({type: 'text', text: JSON.stringify({previous_item: replayedCall(x)}, (k, v) => typeof v === 'string' && v.length > 2000 ? `[${v.length} characters left out]` : v)});
     }
   }
   return out.length ? out : [{type: 'text', text: 'Continue from the current conversation context.'}];
@@ -755,10 +761,12 @@ function replaySize(value) {
   };
   walk(value);return {chars,images};
 }
+// A call is counted as the replay writes it.
+const itemSize=x=>replaySize(['function_call','custom_tool_call'].includes(x.type)?replayedCall(x):x);
 const replayTokens=({chars,images},imageTokens=REPLAY_IMAGE_TOKENS)=>Math.ceil(chars/REPLAY_CHARS_PER_TOKEN)+images*imageTokens;
-export function replayEstimate(items) {return items.reduce((n,x)=>n+(UNREPLAYED.includes(x.type)?0:replayTokens(replaySize(x))),0);}
+export function replayEstimate(items) {return items.reduce((n,x)=>n+(UNREPLAYED.includes(x.type)?0:replayTokens(itemSize(x))),0);}
 export function fitReplay(items,budget=REPLAY_BUDGET,{imageTokens=REPLAY_IMAGE_TOKENS}={}) {
-  const costOf=x=>replayTokens(replaySize(x),imageTokens);
+  const costOf=x=>replayTokens(itemSize(x),imageTokens);
   const costs=items.map(x=>UNREPLAYED.includes(x.type)?0:costOf(x));
   const before=costs.reduce((a,b)=>a+b,0);let total=before;
   if(total<=budget)return {items,before,after:before,outputs:0,dropped:0};
