@@ -4,6 +4,21 @@ This file records how the bridge was tested and what was measured. The fixture t
 
 Development versions 0.2.0 to 0.2.22 served Claude Opus 5.5 only, in a separate window, so the measurements in the later sections were made on Opus. Version 0.3.0 added Sonnet and Haiku, model selection, API key mode, opt-in web search and picker mode. Version 0.3.1 added Fable and names that carry the model version. Version 0.3.3 moved Haiku to 5.5 and added the one-line installer. Version 0.3.5 brought seven fixes from the separate-window bridge, 0.3.6 fixes found in a review of picker mode, 0.3.7 fixes from an adversarial review of the whole project, 0.3.8 fixes from reviews that drove the app's own runtime, plus resuming instead of rebuilding, and 0.3.9 web search in the picker. Version 0.3.13 moves the separate window's new chats to the app's own provider, 0.3.14 updates dependencies, 0.3.15 brings fixes from a verification pass of the whole project, 0.3.16 reads chats with hundreds of megabytes of screenshots, 0.3.17 trims the screenshots a compaction keeps, 0.3.18 counts images at the size Claude Code sends, 0.3.19 moves the separate window's earlier chats to its provider, 0.3.20 has Claude answer a mid-turn question when it arrives, 0.3.21 shows the progress Claude writes in its thinking, 0.3.22 marks the messages a compaction kept between turns as earlier turns, 0.3.23 compacts idle chats before the prompt cache expires, 0.3.24 tells Claude that the app folds its progress notes when a turn ends, 0.3.25 starts Claude Fable 5.2, 0.3.26 starts a turn again when a message arrives before Claude's first word, 0.3.27 runs chat titles on Haiku, 0.3.28 ends a flagged message with a plain note instead of a retry on an older model, 0.3.29 copies the most capable GPT entry for the Claude models and sends every message to Claude Code as written, 0.3.35 brings the separate-window bridge's fixes since November 24 and what a full pass on real GPT and Claude found, 0.3.36 adds Windows, and 0.3.37 shows a failed Claude turn in the picker at once. The newest checks come first.
 
+## Release 0.3.45, checked December 28, 2026
+
+**Opus 5.6 is told when a command was slow.** In a week of December 2026, calls over a minute were 11% of the tool calls on one desktop and 76% of the time spent on them. Anthropic's prompting guide for Opus 5.6 gives a reminder to send after a command that took over 15 seconds, which cut time by about 15% in its tests. The bridge (`src/slow.mjs`) sends that text once a turn, then one line at most once a minute. Other models get nothing, and neither do commands that wait on purpose, such as `sleep` or `--watch`.
+
+Four requests in one chat, each with a full run of a suite that takes 56 s one file at a time (Opus 5.6 at high effort, the app's own runtime, median seconds per turn)
+
+| | First | Second | Third | Fourth |
+| --- | --- | --- | --- | --- |
+| Without the reminder (4 chats) | 80 | 62 | 63 | 62 |
+| With the reminder (6 chats) | 70 | 22 | 22 | 22 |
+
+- All ten chats fixed all four bugs, and every turn ran all four test files. With the reminder, Claude ran the files at the same time.
+- The reminder goes to Claude as a host message next to the result. At the end of the command's own output, 2 of 4 chats took it for injected text, said so to the user and ignored it.
+- The suite in this test splits up well. Work that does not split gains less.
+
 ## Release 0.3.43, checked December 25, 2026
 
 **Each step of a turn was slow in a chat with many screenshots, and held up the other chats.** A request holds the whole chat. For every step the bridge wrote all of it as JSON and hashed it several times, to match the history, to measure it and to name its replay file. All chats share one process, so the others waited too. The bridge now keeps what it worked out for each item (`src/history-memo.mjs`). The app's WebSocket sends only new items during a turn, so a step reads only those.
