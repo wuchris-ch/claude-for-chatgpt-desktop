@@ -9,6 +9,7 @@ import {digest, thinkingKind, isCheckpoint, isAgentsRefresh, normalizeTools, mcp
 import {effortFor, labelFor, startedModelMatches} from './models.mjs';
 import {boundToolImages, assertModelInputFits} from './image-history.mjs';
 import {host} from './platform/index.mjs';
+import {retryCause, resultProblem} from './diagnostics.mjs';
 import {WEB_RUN_TOOL, runSearch, searchAction, searchContext} from './search.mjs';
 
 // The desktop already sized each tool result for the model. Past its own
@@ -590,7 +591,8 @@ export class Session {
     const result={content:items.flatMap(item=>mcpResult(item.output).content)};
     this.record.delivered ??= []; this.record.delivered.push(id);
     this.results.set(id,result);this.pending.get(id)?.();
-    this.log('tool_result',{call_id:id,...(items.length>1?{outputs:items.length}:{})});
+    const problem=resultProblem(items.map(item=>item.output));
+    this.log('tool_result',{call_id:id,...(items.length>1?{outputs:items.length}:{}),...(problem?{problem}:{})});
   }
   async accept(body,res,onComplete) {
     // The cache is warm while an idle compaction runs, so the turn resumes the
@@ -1138,7 +1140,12 @@ export class Session {
       if(child){this.exiting=this.childDone;child.stdin.end();this.reap(child);}
     }
     // Claude Code 2.1.321 names the HTTP status error_status and the kind of error in error.
-    if(msg.type==='system'&&msg.subtype==='api_retry')this.log('upstream_retry',{attempt:msg.attempt,max:msg.max_retries,status:msg.error_status??null,error:typeof msg.error==='string'?msg.error.slice(0,40):undefined,delay_ms:msg.retry_delay_ms});
+    if(msg.type==='system'&&msg.subtype==='api_retry'){
+      const line={attempt:msg.attempt,max:msg.max_retries,status:msg.error_status??null,error:typeof msg.error==='string'?msg.error.slice(0,40):undefined,delay_ms:msg.retry_delay_ms};
+      // Without a status the connection itself failed, and the cause is in the transcript.
+      if(line.status!==null)this.log('upstream_retry',line);
+      else retryCause(msg,this.bridge.claudeCwd).then(cause=>this.log('upstream_retry',{...line,...cause}));
+    }
     // A runner asked its agent to go on, or left the middle of a message out.
     if(msg.type==='system'&&msg.subtype==='runner_continue')this.log('runner_continue',{reason:msg.reason});
     if(msg.type==='system'&&msg.subtype==='runner_input_cut')this.log('runner_input_cut',{bytes:msg.bytes,left_out:msg.left_out});
