@@ -1,3 +1,4 @@
+import {realpathSync} from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,11 +27,14 @@ async function readCause(file,msg) {
 }
 export async function retryCause(msg,cwd,{home=process.env.CLAUDE_CONFIG_DIR||path.join(os.homedir(),'.claude'),waits=WAITS}={}) {
   if(typeof msg.session_id!=='string'||!/^[\w-]+$/.test(msg.session_id))return {};
-  const place=await fs.realpath(cwd).catch(()=>cwd);
+  // The two ways to resolve a folder differ on a short Windows name like RUNNER~1.
+  const places=new Set([cwd]);for(const resolve of [realpathSync,fs.realpath])try{places.add(await resolve(cwd));}catch{}
   for(const ms of waits) {
     await new Promise(resolve=>setTimeout(resolve,ms).unref());
-    const found=await readCause(transcript(msg.session_id,place,home),msg).catch(()=>null);
-    if(found)return found;
+    for(const place of places) {
+      const found=await readCause(transcript(msg.session_id,place,home),msg).catch(()=>null);
+      if(found)return found;
+    }
   }
   return {};
 }

@@ -45,6 +45,9 @@ test('the cause of a lost connection comes from the end of the transcript of tha
  assert.deepEqual(await ask(retry('none')),{});assert.deepEqual(await ask(retry('../a')),{});assert.deepEqual(await ask({attempt:1}),{});
  fs.writeFileSync(file('b'),entry('has spaces and words')+'\n');assert.deepEqual(await ask(retry('b')),{});
  fs.writeFileSync(file('c'),entry(null)+'\n');assert.deepEqual(await ask(retry('c')),{});
+ // The folder can be reached through another name.
+ const other=path.join(home,'link');fs.symlinkSync(cwd,other,'junction');
+ assert.deepEqual(await retryCause(retry('a'),other,{home,waits:[1]}),{cause:'ECONNRESET'});
  // The transcript can be a moment behind.
  setTimeout(()=>fs.writeFileSync(file('late'),entry('StreamSuspended')+'\n'),40);
  assert.deepEqual(await ask(retry('late'),[5,150]),{cause:'StreamSuspended'});
