@@ -176,6 +176,12 @@ input.on('line',async line=>{
  if(request.includes('env-probe')){text('ENV '+process.env.MCP_TOOL_TIMEOUT+' '+process.env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH+' idle:'+process.env.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT+' output:'+process.env.MAX_MCP_OUTPUT_TOKENS+' size:'+listed.tools[0]?._meta?.['anthropic/maxResultSizeChars']+' ttl:'+process.env.CLAUDE_CODE_PROMPT_CACHE_TTL+' discovery:'+process.env.MCP_DISCOVERY_CACHE+' autocompact:'+(process.env.DISABLE_AUTO_COMPACT?'off':'on')+' token:'+(process.env.CLAUDE_CODE_OAUTH_TOKEN??'none'));return;}
  // Mirrors Claude Code 2.1.321, recorded November 16, 2026: a retry notice, the first-token time and cache
  // use on message_start, the plan's limits after the request, and usage for the whole native session.
+ // Mirrors Claude Code 2.1.354, recorded December 28, 2026: a lost connection is "unknown" on the output, with its cause in the transcript.
+ if(request.includes('lost-connection')) {
+  const session=process.argv.includes('--resume')?arg('--resume'):arg('--session-id'),dir=process.env.CLAUDE_CONFIG_DIR+'/projects/'+fs.realpathSync(process.cwd()).replace(/[^a-zA-Z0-9]/g,'-');
+  fs.mkdirSync(dir,{recursive:true});fs.appendFileSync(dir+'/'+session+'.jsonl',JSON.stringify({type:'system',subtype:'api_error',error:{message:'Connection error.',formatted:'Connection lost while your computer was asleep',connection:{code:'StreamSuspended',message:'Stream watchdog detected system suspend',isSSLError:false},isNetworkDown:false},retryInMs:509,retryAttempt:1,maxRetries:10})+'\n');
+  send({type:'system',subtype:'api_retry',attempt:1,max_retries:10,retry_delay_ms:509,error_status:null,error:'unknown',session_id:session});text('CONNECTED AGAIN');return;
+ }
  if(request.includes('log-probe')) {
   const counter=besidePrompt('fake-log-probe-'+(process.argv.includes('--resume')?arg('--resume'):arg('--session-id'))+'-'+model);
   const turns=(fs.existsSync(counter)?Number(fs.readFileSync(counter,'utf8')):0)+1;fs.writeFileSync(counter,String(turns));

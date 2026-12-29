@@ -700,6 +700,16 @@ test('the log records each API request, a retry, the plan\'s use and what a turn
  assert.ok(!JSON.stringify(logs).includes('log-probe'));
  assert.equal(logs.some(x=>x.event==='request_error'||x.event==='error'),false);
 });
+test('a lost connection is logged with its cause, and the answer does not wait for it',async t=>{
+ const home=fs.mkdtempSync(path.join(os.tmpdir(),'claude-home-')),old=process.env.CLAUDE_CONFIG_DIR;process.env.CLAUDE_CONFIG_DIR=home;
+ t.after(()=>{if(old===undefined)delete process.env.CLAUDE_CONFIG_DIR;else process.env.CLAUDE_CONFIG_DIR=old;fs.rmSync(home,{recursive:true,force:true});});
+ const {post,logs}=await setup(t);
+ assert.match(JSON.stringify(output(await(await post(request('lost-connection'))).text())),/CONNECTED AGAIN/);
+ for(let i=0;i<100&&!logs.some(x=>x.event==='upstream_retry');i++)await new Promise(r=>setTimeout(r,30));
+ const {attempt,max,status,error,delay_ms,cause}=logs.find(x=>x.event==='upstream_retry');
+ assert.deepEqual({attempt,max,status,error,delay_ms,cause},{attempt:1,max:10,status:null,error:'unknown',delay_ms:509,cause:'StreamSuspended'});
+ assert.equal(logs.some(x=>x.event==='request_error'||x.event==='error'),false);
+});
 test('a rebuilt history is logged with the place of the first difference and the kinds of items there',async t=>{
  const {post,logs}=await setup(t);
  // Ten turns give a history of 20 items: two full runs of 8 and a tail.
