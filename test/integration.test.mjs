@@ -309,6 +309,15 @@ test('an unconfirmed mid-turn message does not hold the tool result forever',asy
  assert.match(final,/RESULT.*STEERED.*never-queued note/);
  assert.ok(logs.some(x=>x.event==='steering_unconfirmed'));
 });
+test('a slow command brings a host reminder next to its result, and the output stays as it was',async t=>{
+ const {b,post,logs}=await setup(t);const first=request('invoke-tool');
+ const call=output(await(await post(first)).text())[0];
+ const session=[...b.sessions.values()].find(s=>s.nativeCalls.some(c=>c.id===call.call_id));
+ session.nativeCalls[0].sentAt-=20000;session.nativeCalls[0].tool={...session.nativeCalls[0].tool,originalName:'exec'};session.activeModel='claude-opus-5-6';
+ const final=JSON.stringify(output(await(await post({...first,input:[...first.input,call,{type:'custom_tool_call_output',call_id:call.call_id,output:'completed once'}]})).text()));
+ assert.match(final,/RESULT.*completed once.*STEERED.*<developer_message>One of your commands was slow/);
+ assert.equal(logs.filter(x=>x.event==='slow_note').length,1);assert.equal(logs.some(x=>x.event==='steering_unconfirmed'||x.event==='user_steering'),false);
+});
 test('Stop while a mid-turn message waits to be queued keeps the message and the tool result for the resumed turn',async t=>{
  const {post,logs}=await setup(t);const first=request('invoke-tool');
  const call=output(await(await post(first)).text())[0];

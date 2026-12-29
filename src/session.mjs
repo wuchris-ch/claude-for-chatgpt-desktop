@@ -10,6 +10,7 @@ import {effortFor, labelFor, startedModelMatches} from './models.mjs';
 import {boundToolImages, assertModelInputFits} from './image-history.mjs';
 import {host} from './platform/index.mjs';
 import {retryCause, resultProblem} from './diagnostics.mjs';
+import {SlowCommands} from './slow.mjs';
 import {WEB_RUN_TOOL, runSearch, searchAction, searchContext} from './search.mjs';
 
 // The desktop already sized each tool result for the model. Past its own
@@ -192,7 +193,7 @@ export class Session {
     this.bridge = bridge; this.key = key; this.id = digest(key); this.file = path.join(bridge.stateDir, `${this.id}.json`);
     this.record = this.load();
     this.pending = new Map(); this.nativeCalls = []; this.results = new Map(); this.textIndices = []; this.narration = new Set(); this.tools = [];this.callWaiters=new Set();this.queued=new Map();this.steers=new Map();this.ack=null;
-    this.lastUsed=Date.now();
+    this.lastUsed=Date.now();this.slow=new SlowCommands();
   }
   // A record that cannot be read is set aside, and the thread is imported
   // again from the desktop's history instead of failing every request.
@@ -289,7 +290,7 @@ export class Session {
     this.log(reason,{source:'desktop_transcript',...detail});
     const child=this.child;
     if(child){this.cancel(reason);await this.exiting;}
-    this.pending.clear();this.results.clear();this.nativeCalls=[];this.resumeItems=null;this.otherAfterStop=null;this.truncate=null;
+    this.pending.clear();this.results.clear();this.nativeCalls=[];this.slow.reset();this.resumeItems=null;this.otherAfterStop=null;this.truncate=null;
     this.record={claudeId:randomUUID(),seen:[],started:false,recoveredFrom:this.record.claudeId,lastReplyAt:this.record.lastReplyAt};this.save();
   }
   // A stopped turn leaves a consistent native transcript. Claude Code keeps the
@@ -361,12 +362,17 @@ export class Session {
   // step without the message. Releasing the result only after Claude Code
   // reports the message queued keeps them together.
   steer(fresh) {
-    const uuid=randomUUID();
-    this.child.stdin.write(JSON.stringify({type:'user',uuid,client_composed:true,message:{role:'user',content:mergeText(steeringPrompt(fresh))},session_id:this.record.claudeId,parent_tool_use_id:null})+'\n');
+    const sent=this.sendMidTurn(mergeText(steeringPrompt(fresh)),fresh.map(inputKey));
     const refreshes=fresh.filter(isAgentsRefresh).length;
     this.log('user_steering',{messages:fresh.length,...(refreshes?{agents_refresh:refreshes}:{})});
     if(fresh.some(x=>x.type==='message'&&x.role==='user'&&!isAgentsRefresh(x)))this.ack={thinking:''};
-    const keys=fresh.map(inputKey);this.steers.set(uuid,keys);
+    return sent;
+  }
+  // keys name the desktop's messages in it, which are sent again if a stop comes first.
+  sendMidTurn(content,keys=[]) {
+    const uuid=randomUUID();
+    this.child.stdin.write(JSON.stringify({type:'user',uuid,client_composed:true,message:{role:'user',content},session_id:this.record.claudeId,parent_tool_use_id:null})+'\n');
+    this.steers.set(uuid,keys);
     return new Promise(resolve=>{
       const timer=setTimeout(()=>{if(this.queued.delete(uuid)){this.log('steering_unconfirmed',{});resolve();}},STEER_CONFIRM_MS);timer.unref();
       this.queued.set(uuid,{keys,release:()=>{clearTimeout(timer);this.queued.delete(uuid);resolve();}});
@@ -702,6 +708,13 @@ export class Session {
         await this.steer(fresh);
         // Stopped while the message waited: the results go to the resumed session.
         if(this.stream!==activeStream)return;
+      } else {
+        const slow=this.slow.note(this.nativeCalls.filter(c=>results.some(x=>x.call_id===c.id)&&!this.record.delivered?.includes(c.id)),this.activeModel);
+        if(slow) {
+          this.log('slow_note',{});
+          await this.sendMidTurn([{type:'text',text:slow}]);
+          if(this.stream!==activeStream)return;
+        }
       }
       // Code mode's notify() records extra outputs for the same exec call.
       for(const id of new Set(results.map(x=>x.call_id)))this.deliverResult(results.filter(x=>x.call_id===id));
@@ -845,7 +858,7 @@ export class Session {
     if(runnerOf(runModel)){env.BRIDGE_RUNNER_TOOLS=path.join(this.bridge.stateDir,`${this.id}.runner-tools.json`);fs.writeFileSync(env.BRIDGE_RUNNER_TOOLS,JSON.stringify(this.tools.map(({name,description,inputSchema})=>({name,description,inputSchema}))),{mode:0o600});}
     this.child=startAgent(this.bridge,runModel,args,{cwd:this.bridge.claudeCwd,env,stdio:['pipe','pipe','pipe']});
     this.stopping=false;
-    const child=this.child;this.stderr='';this.nativeCalls=[];this.ready=false;this.forked=!!fork;
+    const child=this.child;this.stderr='';this.nativeCalls=[];this.slow.reset();this.ready=false;this.forked=!!fork;
     this.steers.clear();this.ack=null;this.deferredStop=null;this.lastAssistant=null;this.apiError=null;this.refusal=null;this.truncating=!!truncate;this.apiStarted=false;this.apiContext=null;this.planLimit=null;this.limitError=null;this.limitRetry=false;this.titleStalled=false;this.forkTooLong=false;
     // Where a withdrawn turn returns to: the end of the last completed turn.
     // A truncating resume keeps the same point.
@@ -1192,7 +1205,7 @@ export class Session {
     if(!same)this.log('plan_use',{status:now.status,type:info.rateLimitType??null,...Object.fromEntries(Object.entries(windows).map(([k,w])=>[k,w.used])),...(info.isUsingOverage?{overage:true}:{})});
   }
   emitCalls(calls) {
-    for(const c of calls){c.emitted=true;this.stream.tool(c.tool,c.id,c.args);this.log('tool_call',{name:c.tool.originalName,call_id:c.id});if(c.tool.originalName==='clock.sleep')this.watchSleep(c);}
+    for(const c of calls){c.emitted=true;c.sentAt=Date.now();this.stream.tool(c.tool,c.id,c.args);this.log('tool_call',{name:c.tool.originalName,call_id:c.id});if(c.tool.originalName==='clock.sleep')this.watchSleep(c);}
     this.completeStream();
   }
   // A Stop while the desktop runs a host tool sends the bridge nothing, so
