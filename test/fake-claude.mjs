@@ -32,7 +32,7 @@ const send=x=>process.stdout.write(JSON.stringify(x)+'\n');
 const event=x=>send({type:'stream_event',event:x});
 const assistant=content=>{const uuid=randomUUID();entry({kind:'assistant',uuid});send({type:'assistant',uuid,message:{model,content}});};
 const start=()=>event({type:'message_start',message:{model,usage:{input_tokens:10}}});
-const finish=()=>{event({type:'message_delta',delta:{stop_reason:'end_turn'},usage:{output_tokens:5}});event({type:'message_stop'});send({type:'result',is_error:false,modelUsage:{[model]:{contextWindow:1000000}},permission_denials:[]});};
+const finish=()=>{event({type:'message_delta',delta:{stop_reason:'end_turn'},usage:{output_tokens:5}});event({type:'message_stop'});send({type:'result',is_error:false,modelUsage:{[model]:{contextWindow:1000000,...(fs.existsSync(besidePrompt('fake-usage'))?JSON.parse(fs.readFileSync(besidePrompt('fake-usage'),'utf8')):{})}},permission_denials:[]});};
 // Like the API: a thinking block whose signature marks it a summary of prose
 // Claude wrote in its thinking ("narration") or of its reasoning ("thinking"),
 // among the signature's other fields.

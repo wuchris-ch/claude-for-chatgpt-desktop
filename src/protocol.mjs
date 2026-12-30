@@ -151,6 +151,15 @@ export function noCreditNote(model, until, said, {timeZone}={}) {
 
 ${said}`;
 }
+// The bridge has spent what limitApiKeyMonthlyUsd lets it spend on the key (see key-budget.mjs).
+export function keyBudgetNote(model, until, budget, said, {timeZone}={}) {
+  const part=(at,options)=>new Intl.DateTimeFormat('en-US',{timeZone,...options}).format(at).replace(/\u202f/g,' ');
+  const amount='$'+(Number.isInteger(budget.limit)?budget.limit:budget.limit.toFixed(2));
+  const why=budget.limit?`the bridge has spent the ${amount} it may use on the API key until ${part(budget.cycle().end,{month:'long',day:'numeric'})}`:'the bridge may spend nothing on the API key';
+  return `${model.display_name} is at your plan's limit until ${part(until,{weekday:'long'})} at ${part(until,{hour:'numeric',minute:'2-digit',timeZoneName:'short'})}, and ${why}. Send a message once your plan is back to continue.
+
+${said}`;
+}
 
 // A checkpoint belongs to the bridge, not to one model, so a thread can switch
 // between Claude models and still continue from it.
