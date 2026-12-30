@@ -215,6 +215,58 @@ test('a key without credit at a plan limit says when the plan resets, and the ch
  assert.equal(logs.filter(x=>x.event==='limit_key_no_credit').length,1);b.planLimits.set(OPUS,Date.now()-1);
  assert.match(said(await turn({...next,input:[...next.input,user('continue','user2')]})),/RESUMED/);assert.equal(starts().at(-1).auth,'auth_token');
 });
+test('requests on the key count toward its budget, across a restart, and requests on the plan do not',async t=>{
+ const keyLimits={limitApiKeyMonthlyUsd:80};const {b,dir,turn,lines}=await setup(t,{auth:KEYED,keyLimits});const first=request('log-probe');
+ const health=async x=>(await (await fetch(x.url+'/health',{headers:{Authorization:'Bearer '+TOKEN}})).json()).key_budget;
+ const one=output(await turn(first));assert.deepEqual([(await health(b)).spent_usd,(await health(b)).limit_usd],[0,80]);
+ b.planLimits.set(OPUS,Date.now()+60*MINUTE);await turn({...first,input:[...first.input,...one,user('log-probe again','user2')]});
+ // 2 new tokens, 42,337 read, 646 written for an hour and 4 of output, on Opus 5.6.
+ const cost=(2*4+42337*0.2+646*8+4*20)/1e6;assert.ok(Math.abs(b.keyBudget.spent()-cost)<1e-9,String(b.keyBudget.spent()));
+ // An idle summary on the key is a request on the key too.
+ await turn(request('log-probe'),{'thread-id':'idle'});const before=b.keyBudget.spent();
+ // Both chats get a summary. By now this one's native session has used twice its one turn and 1,000 more
+ // tokens of output, and the other, which had two turns, only the 1,000 more.
+ fs.writeFileSync(path.join(dir,'fake-usage'),JSON.stringify({inputTokens:4,outputTokens:1008,cacheReadInputTokens:84674,cacheCreationInputTokens:1292}));
+ await fire(b,'idle');assert.ok(Math.abs(b.keyBudget.spent()-before-cost-2*1000*20/1e6)<1e-9,String(b.keyBudget.spent()-before));
+ const spent=b.keyBudget.spent();const again=await setup(t,{auth:KEYED,keyLimits,dir:fs.cpSync(dir,dir+'-2',{recursive:true})??dir+'-2'});
+ assert.equal(again.b.keyBudget.spent(),spent);assert.equal(lines('fake-auth').filter(x=>x.key).length,4);
+ assert.equal(await health((await setup(t,{auth:KEYED})).b),null);
+});
+test('a spent budget stops at a plan limit with a note, and the chat goes on once the plan is back',async t=>{
+ const {b,dir,turn,lines,logs,starts}=await setup(t,{auth:KEYED,keyLimits:{limitApiKeyMonthlyUsd:0.00001}});const limit=path.join(dir,'fake-plan-limit');fs.writeFileSync(limit,'');
+ const first=request('hello');const one=await turn(first);assert.equal(failure(one),undefined);assert.equal(b.keyBudget.used(),true);
+ const next={...first,input:[...first.input,...output(one),user('second','user2')]};
+ assert.match(failure(await turn(next)),/^Claude Opus 5\.6 is at your plan's limit until \w+day at .*, and the bridge has spent the \$0\.00 it may use on the API key until \w+ 1\. Send a message once your plan is back to continue\.\n\nYou've hit your 5-hour limit/s);
+ assert.deepEqual(lines('fake-auth').map(x=>x.key?'key':'plan'),['plan','key','plan']);
+ const stop=logs.filter(x=>x.event==='limit_key_budget_stop');assert.equal(stop.length,1);assert.equal(stop[0].budget_usd,0.00001);
+ // Another chat, and another model, stop at once too.
+ assert.match(failure(await turn(request('hello'),{'thread-id':'other'})),/the bridge has spent/);assert.match(failure(await turn(request('hello','user1',FABLE),{'thread-id':'fable'})),/^Claude Fable 5\.2 is at your plan's limit.*the bridge has spent/s);
+ assert.equal(lines('fake-auth').filter(x=>x.key).length,1);
+ fs.unlinkSync(limit);const after=await turn({...next,input:[...next.input,user('continue','user3')]});assert.equal(failure(after),undefined);assert.equal(starts().at(-1).auth,'auth_token');
+});
+test('a turn that spends the budget leaves the key at its next step, and keeps its work',async t=>{
+ const {b,dir,post,turn,lines,logs}=await setup(t,{auth:KEYED,keyLimits:{limitApiKeyMonthlyUsd:0.00001}});const limit=path.join(dir,'fake-plan-limit');
+ b.planLimits.set(OPUS,Date.now()+60*MINUTE);const first=request('invoke-tool abort-on-sigint');const call=output(await post(first))[0];
+ assert.equal(lines('fake-auth').at(-1).key,'sk-ant-fixture');fs.writeFileSync(limit,'');
+ const next={...first,input:[...first.input,call,{type:'custom_tool_call_output',call_id:call.call_id,output:'build id B-7731'}]};
+ assert.match(failure(await turn(next)),/the bridge has spent/);
+ assert.deepEqual(lines('fake-auth').map(x=>x.key?'key':'plan'),['key','plan']);assert.equal(logs.filter(x=>x.event==='limit_key_budget_spent').length,1);
+ fs.unlinkSync(limit);const text=await turn({...next,input:[...next.input,user('continue','user2')]});
+ assert.equal(failure(text),undefined);assert.match(said(text),/RESUMED/);assert.equal(logs.filter(x=>x.event==='tool_call').length,1);
+ assert.equal(logs.some(x=>['history_import','interrupted_turn_recovery','history_branch_rebuilt'].includes(x.event)),false);
+ // The plan can already be back when the budget runs out. The turn then goes on there.
+ const back=await setup(t,{auth:KEYED,keyLimits:{limitApiKeyMonthlyUsd:0.00001}});back.b.planLimits.set(OPUS,Date.now()+60*MINUTE);const again=output(await back.post(first))[0];
+ const done=await back.turn({...first,input:[...first.input,again,{type:'custom_tool_call_output',call_id:again.call_id,output:'build id B-7731'}]});
+ assert.equal(failure(done),undefined);assert.match(said(done),/RESUMED.*build id B-7731/);
+});
+test('a compaction at a spent budget says why, and API key mode has no budget',async t=>{
+ const {b,dir,turn}=await setup(t,{auth:KEYED,keyLimits:{limitApiKeyMonthlyUsd:0}});const body=request('hello');const one=output(await turn(body));
+ fs.writeFileSync(path.join(dir,'fake-plan-limit'),'');b.planLimits.set(OPUS,Date.now()+60*MINUTE);
+ assert.match(failure(await turn({...body,input:[...body.input,...one,user('next','user2')]},COMPACT)),/the bridge may spend nothing on the API key/);
+ const keyed=await setup(t,{auth:{mode:'api_key',apiKey:()=>'sk-ant-fixture'},keyLimits:{limitApiKeyMonthlyUsd:0}});const first=request('invoke-tool');const call=output(await keyed.post(first))[0];
+ assert.match(said(await keyed.turn({...first,input:[...first.input,call,{type:'custom_tool_call_output',call_id:call.call_id,output:'ok'}]})),/RESULT/);
+ assert.equal(keyed.starts().length,1);assert.equal(keyed.b.keyBudget.spent(),0);
+});
 test('a model the key cannot run stops at a plan limit with a note, and another model resumes the turn',async t=>{
  const {b,turn,lines,logs}=await setup(t,{auth:KEYED});const first=request('credits-limit hello','user1',MYTHOS);
  assert.match(failure(await turn(first)),/^Claude Mythos 5\.2 reached the weekly allowance that Fable and Mythos share, which resets \w+day at .*cannot run Claude Mythos 5\.2, so the turn stopped\. To continue before then, switch this chat to Claude Fable 5\.2 or Claude Opus 5\.6\./);

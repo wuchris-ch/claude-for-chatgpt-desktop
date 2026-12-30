@@ -16,6 +16,7 @@ import {parseJson, MAX_REQUEST_BYTES} from './large-json.mjs';
 import {keep, memo, listDigest} from './history-memo.mjs';
 import {host} from './platform/index.mjs';
 import {findClaude} from './platform/find-claude.mjs';
+import {keyBudget} from './key-budget.mjs';
 import {windowWatcher, runLauncher, WINDOW_POLL_MS} from './window.mjs';
 const VERSION=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
 const TOO_LARGE='This chat is over 1 GiB with its images, more than the bridge reads. Continue in a new chat.';
@@ -183,7 +184,8 @@ export function idleSettings(file) {
 // the output in memory only. "authTokenCommand" prints a `claude setup-token`
 // token for Claude Code to use in place of its saved login.
 // "limitApiKeyCommand" prints an Anthropic API key that runs a model while a
-// plan limit holds. A command that fails counts as no credential.
+// plan limit holds. A command that fails counts as no credential. How much the
+// key may cost is set beside it (see key-budget.mjs).
 export function commandAuth(settings,log=()=>{}) {
   const read=name=>{
     const command=settings[name];
@@ -234,7 +236,7 @@ export function pruneToolSets(directory,now=Date.now()) {
 // gatewayKey turns on picker mode, where the app's own OpenAI provider is
 // pointed at /g/<gatewayKey>/backend-api/codex (see gateway.mjs).
 // codexHome is the separate window's profile and pickerHome the normal one.
-export async function startBridge({stateDir,codexHome=null,pickerHome=null,token,port=DEFAULT_PORT,claude=null,models=loadModels(),auth={mode:'claude_login'},webSearch=false,gatewayKey=null,gatewayUpstream=GATEWAY_UPSTREAM,log=()=>{},searchUpstream,searchTimeoutMs,imagesUpstream,imagesTimeoutMs,sleepGraceMs=300000,toolWaitMs=7200000,exitGraceMs=15000,initWaitMs=10000,titleStallMs=12000,idleCompaction={}}) {
+export async function startBridge({stateDir,codexHome=null,pickerHome=null,token,port=DEFAULT_PORT,claude=null,models=loadModels(),auth={mode:'claude_login'},webSearch=false,gatewayKey=null,gatewayUpstream=GATEWAY_UPSTREAM,log=()=>{},searchUpstream,searchTimeoutMs,imagesUpstream,imagesTimeoutMs,sleepGraceMs=300000,toolWaitMs=7200000,exitGraceMs=15000,initWaitMs=10000,titleStallMs=12000,idleCompaction={},keyLimits={}}) {
   if(!AUTH_MODES.includes(auth?.mode))throw new Error(`Unknown auth mode ${auth?.mode}. Use one of: ${AUTH_MODES.join(', ')}.`);
   if(auth.mode==='api_key'&&typeof auth.apiKey!=='function')throw new Error('API key mode needs an apiKey function.');
   // Claude Code runs in claudeCwd and is handed files under stateDir, so a
@@ -250,7 +252,7 @@ export async function startBridge({stateDir,codexHome=null,pickerHome=null,token
   // for it, which later processes pin their internal model choices to.
   // planBlocks: when the plan accepts requests again (see notePlanBlock).
   // planLimits: until when a model at its limit runs on auth.limitKey.
-  const bridge={stateDir,token,claudeCwd,log,auth,models,webSearch:!!webSearch,searchUpstream,searchTimeoutMs,resolvedModels:new Map(),planBlocks:new Map(),planLimits:new Map(),sleepGraceMs,toolWaitMs,exitGraceMs,initWaitMs,titleStallMs,sessions:new Map(),url:`http://127.0.0.1:${port}`};
+  const bridge={stateDir,token,claudeCwd,log,auth,models,webSearch:!!webSearch,searchUpstream,searchTimeoutMs,resolvedModels:new Map(),planBlocks:new Map(),planLimits:new Map(),keyBudget:keyBudget(keyLimits,path.join(stateDir,'key-spend.json'),log),sleepGraceMs,toolWaitMs,exitGraceMs,initWaitMs,titleStallMs,sessions:new Map(),url:`http://127.0.0.1:${port}`};
   // startedModels keeps the same record across restarts, for the names the
   // picker shows only.
   const startedFile=path.join(stateDir,'started-models.json');
@@ -415,7 +417,9 @@ export async function startBridge({stateDir,codexHome=null,pickerHome=null,token
       if(url.pathname==='/health')return json(res,200,{status:'ok',version:VERSION,models:models.list.map(m=>m.slug),auth:auth.mode,web_search:bridge.webSearch,picker:!!gateway,app_provider:true,sessions:bridge.sessions.size,
         active_sessions:[...bridge.sessions.values()].filter(x=>x.child||x.accepting).length,active_relays:gateway?.active()??0,idle_compactions:bridge.idle.jobs.size,
         // The Claude plan's use, as Claude Code last reported it: percent of each window and when it resets.
-        plan_use:bridge.planUse?{status:bridge.planUse.status,at:new Date(bridge.planUse.at).toISOString(),windows:bridge.planUse.windows}:null});
+        plan_use:bridge.planUse?{status:bridge.planUse.status,at:new Date(bridge.planUse.at).toISOString(),windows:bridge.planUse.windows}:null,
+        // What the key of limitApiKeyCommand has cost in this credit cycle, by the bridge's own count.
+        key_budget:bridge.keyBudget?{spent_usd:Math.round(bridge.keyBudget.spent()*100)/100,limit_usd:bridge.keyBudget.limit,renews:bridge.keyBudget.cycle().end.toISOString()}:null});
       if(url.pathname==='/v1/models')return json(res,200,{object:'list',data:models.list.map(m=>({id:m.slug,object:'model',owned_by:'anthropic',display_name:bridge.label(m)}))});
       if(req.method==='POST'&&url.pathname==='/v1/alpha/search') {
         if(!bridge.webSearch)return json(res,404,{error:{message:'Web search is turned off for this bridge. Run setup again with --web-search to turn it on.'}});
@@ -525,7 +529,7 @@ if(started()) {
   const settings=readSettings(path.join(runtime,'settings.json'));
   Object.assign(auth,commandAuth(settings,log));
   const bridge=await startBridge({stateDir:path.join(runtime,'sessions'),codexHome:path.join(runtime,'codex'),pickerHome,token,port:Number(process.env.CLAUDE_BRIDGE_PORT??DEFAULT_PORT),claude:findClaude(),auth,
-    webSearch:process.env.CLAUDE_BRIDGE_WEB_SEARCH==='1',gatewayKey,gatewayUpstream:process.env.CLAUDE_BRIDGE_GATEWAY_UPSTREAM||GATEWAY_UPSTREAM,idleCompaction:idleSettings(path.join(runtime,'settings.json')),log});
+    webSearch:process.env.CLAUDE_BRIDGE_WEB_SEARCH==='1',gatewayKey,gatewayUpstream:process.env.CLAUDE_BRIDGE_GATEWAY_UPSTREAM||GATEWAY_UPSTREAM,idleCompaction:idleSettings(path.join(runtime,'settings.json')),keyLimits:settings,log});
   fs.writeFileSync(path.join(runtime,'bridge.pid'),String(process.pid),{mode:0o600});
   // After an app update closes the separate window, the launcher opens it
   // again (see window.mjs). Picker mode has no such window to watch.

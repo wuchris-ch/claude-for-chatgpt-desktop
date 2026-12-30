@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {ListToolsRequestSchema, CallToolRequestSchema} from '@modelcontextprotocol/sdk/types.js';
-import {digest, thinkingKind, isCheckpoint, isAgentsRefresh, normalizeTools, mcpResult, systemPrompt, userInput, fitReplay, fitReplayBytes, replayEstimate, replayImageNote, asPrompt, mergeText, steeringPrompt, isResult, isCallResult, isHostCall, isIncoming, newNotes, inputKey, historyItems, historyStamp, historyMarks, historyDifference, extendsHistory, historyEnd, afterStop, stoppedTurnNote, resumeAfterStop, resampledSteer, userStopped, userTurn, timeNote, goalToolNote, otherModelTurns, otherModelAfterStop, OTHER_MODEL_NOTE, outputSchema, ResponseStream, CompactionStream, COMPACTION_REQUEST, COMPLETION_ONLY, COMPLETION_CONTINUE_NOTE, checkpointPrompt, checkpointWithLater, compactLimit, afterWithdrawn, steerItems, loudLines, PLAN_LIMIT_ERRORS, planLimitNote, isSafetyFlag, safetyFlagNote, API_FAILED, CLAUDE_EXITED, PLAN_RESET, NO_CREDIT, noCreditNote} from './protocol.mjs';
+import {digest, thinkingKind, isCheckpoint, isAgentsRefresh, normalizeTools, mcpResult, systemPrompt, userInput, fitReplay, fitReplayBytes, replayEstimate, replayImageNote, asPrompt, mergeText, steeringPrompt, isResult, isCallResult, isHostCall, isIncoming, newNotes, inputKey, historyItems, historyStamp, historyMarks, historyDifference, extendsHistory, historyEnd, afterStop, stoppedTurnNote, resumeAfterStop, resampledSteer, userStopped, userTurn, timeNote, goalToolNote, otherModelTurns, otherModelAfterStop, OTHER_MODEL_NOTE, outputSchema, ResponseStream, CompactionStream, COMPACTION_REQUEST, COMPLETION_ONLY, COMPLETION_CONTINUE_NOTE, checkpointPrompt, checkpointWithLater, compactLimit, afterWithdrawn, steerItems, loudLines, PLAN_LIMIT_ERRORS, planLimitNote, isSafetyFlag, safetyFlagNote, API_FAILED, CLAUDE_EXITED, PLAN_RESET, NO_CREDIT, noCreditNote, keyBudgetNote} from './protocol.mjs';
 import {effortFor, labelFor, startedModelMatches} from './models.mjs';
 import {boundToolImages, assertModelInputFits} from './image-history.mjs';
 import {host} from './platform/index.mjs';
@@ -105,7 +105,8 @@ export const planBlockedUntil=(bridge,model)=>Math.max(bridge.planBlocks?.get('*
 // With limitApiKeyCommand set, a model that ran into a plan limit runs on that
 // API key until the limit resets, in bridge.planLimits.
 const planLimited=(bridge,model)=>(bridge.planLimits.get(model.claude_model)??0)>Date.now();
-const limitKey=(bridge,model)=>planLimited(bridge,model)&&model.api_key!==false?bridge.auth.limitKey?.()??null:null;
+// A key that has spent its budget (key-budget.mjs) counts as no key.
+const limitKey=(bridge,model)=>planLimited(bridge,model)&&model.api_key!==false&&!bridge.keyBudget?.used()?bridge.auth.limitKey?.()??null:null;
 // Whether a session's last turn ran on an API key. The subscription and a key
 // have separate prompt caches. Records from before 0.3.38 do not say.
 export const ranOnKey=(bridge,auth)=>(auth??bridge.auth.mode)==='api_key';
@@ -563,6 +564,7 @@ export class Session {
           const models=Object.keys(m.modelUsage??{});
           if(models.some(x=>x!==r.activeModel&&!(r.ranModels??[]).includes(x)))problem=`Unexpected model usage: ${models.join(', ')}`;
           usage=usageSince(nativeUsage(m.modelUsage?.[r.activeModel]),usageBy(r)[r.activeModel]);
+          if(auth==='api_key')this.spendOnKey(r.activeModel,usage);
           if(m.is_error)problem||=String(m.errors?.join(' ')||m.result||'Claude Code reported an error.');
           if(!m.is_error&&!text.trim())problem||='Claude returned an empty checkpoint.';
           ok=!m.is_error&&!problem;child.stdin.end();
@@ -661,9 +663,10 @@ export class Session {
     // the API key, and the limit can reset long before the turn ends: on
     // December 24, 2026 one ran on the key for 100 minutes after the reset,
     // until the key had no credit. So a turn goes back to the plan with the
-    // next tool results, as a stopped turn resumes.
-    if(this.child&&!superseded&&this.planIsBack(body)) {
-      this.log('plan_limit_reset',{model:model.slug});
+    // next tool results, as a stopped turn resumes. It leaves the key the same
+    // way once the key's budget is spent, and the plan then says when it resets.
+    if(this.child&&!superseded&&this.leavesKey(body)) {
+      this.log(planLimited(this.bridge,this.runModel)?'limit_key_budget_spent':'plan_limit_reset',{model:model.slug});
       this.cancel(PLAN_RESET);await this.exiting;await this.resumeOrRecover(body);
     }
     const originalInput=body.input;
@@ -1034,6 +1037,8 @@ export class Session {
         // read from and wrote to the prompt cache. cache_write_5m is the part
         // written with the 5-minute lifetime, which the bridge does not expect.
         const short=u.cache_creation?.ephemeral_5m_input_tokens??0;
+        this.outputPaid=0;
+        if(this.auth==='api_key')this.spendOnKey(this.activeModel,{input:u.input_tokens,cache_read:u.cache_read_input_tokens,cache_write:u.cache_creation_input_tokens,cache_write_5m:short});
         // A runner can report a request's usage when its response ends (bridge_usage).
         if(!e.message.bridge_runner)this.log('api_request',{model:this.activeModel,auth:this.auth,ttft_ms:msg.ttft_ms,input:u.input_tokens??0,cache_read:u.cache_read_input_tokens??0,cache_write:u.cache_creation_input_tokens??0,...(short?{cache_write_5m:short}:{})});
       }
@@ -1061,6 +1066,8 @@ export class Session {
         this.stream.text(this.currentText,e.delta.text);this.responseText+=e.delta.text;
       }
       if(e.type==='message_delta') {this.stopReason=e.delta.stop_reason;this.usage.output_tokens=e.usage?.output_tokens??0;if(this.apiContext)this.apiContext.output=this.usage.output_tokens;
+        // The count is of the whole message so far, so a second one adds only what is new.
+        if(this.auth==='api_key'){this.spendOnKey(this.activeModel,{output:this.usage.output_tokens-(this.outputPaid??0),prompt:this.apiContext?.input});this.outputPaid=this.usage.output_tokens;}
         const u=e.bridge_usage;
         if(u) {
           this.usage.input_tokens=(u.input_tokens??0)+(u.cache_read_input_tokens??0);this.usage.input_tokens_details={cached_tokens:u.cache_read_input_tokens??0};
@@ -1176,6 +1183,11 @@ export class Session {
       this.log('plan_limit_stop',detail);
       throw new Error(planLimitNote(this.runModel,this.bridge.models,this.planLimit,said));
     }
+    const budget=this.bridge.keyBudget;
+    if(budget?.used()) {
+      this.log('limit_key_budget_stop',{...detail,spent_usd:Math.round(budget.spent()*100)/100,budget_usd:budget.limit});
+      throw new Error(keyBudgetNote(this.runModel,until,budget,said));
+    }
     if(!this.bridge.auth.limitKey())return false;
     this.bridge.planLimits.set(this.runModel.claude_model,until);
     this.log('plan_limit',detail);
@@ -1183,10 +1195,14 @@ export class Session {
     const child=this.child;this.exiting=this.childDone;child.stdin.end();this.reap(child);
     return true;
   }
-  // Whether this turn runs on the key only because of a limit that has reset,
-  // and nothing would be lost by restarting it: every call has its result.
-  planIsBack(body) {
-    if(!ranOnKey(this.bridge,this.auth)||this.bridge.auth.mode==='api_key'||planLimited(this.bridge,this.runModel))return false;
+  // Adds one request's price to what the key has cost. In API key mode the
+  // whole bridge runs on a key, and no budget applies.
+  spendOnKey(model,usage) {if(this.bridge.auth.mode!=='api_key')this.bridge.keyBudget?.add(model,usage);}
+  // Whether this turn runs on the key because of a limit, the limit has reset or
+  // the key's budget is spent, and nothing would be lost by restarting the turn:
+  // every call has its result.
+  leavesKey(body) {
+    if(!ranOnKey(this.bridge,this.auth)||this.bridge.auth.mode==='api_key'||planLimited(this.bridge,this.runModel)&&!this.bridge.keyBudget?.used())return false;
     const waiting=this.nativeCalls.filter(c=>!this.record.delivered?.includes(c.id));
     return waiting.length>0&&waiting.every(c=>c.emitted&&!c.tool.local&&body.input.some(x=>isResult(x)&&x.call_id===c.id));
   }

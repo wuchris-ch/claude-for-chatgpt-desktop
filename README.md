@@ -331,14 +331,18 @@ ANTHROPIC_API_KEY=your-key python3 scripts/install.py
 
 The key is stored only in the service definition, `~/Library/LaunchAgents/<label>.plist`, written with mode 0600, and kept when you reinstall. Switch back with `--auth claude-login`.
 
-On a Mac, two optional lines in `settings.json` in the runtime folder each name a command that prints a credential, for example from the Keychain:
+On a Mac, optional lines in `settings.json` in the runtime folder name a command that prints a credential, for example from the Keychain, and what the key may cost:
 
 ```json
 {"limitApiKeyCommand": "security find-generic-password -s 'My Anthropic key' -w",
+ "limitApiKeyMonthlyUsd": 80,
+ "limitApiKeyRenews": "2027-01-03T22:17",
  "authTokenCommand": "security find-generic-password -s 'My Claude token' -w"}
 ```
 
 - `limitApiKeyCommand` prints an Anthropic API key. When your plan reaches a limit, the turn continues on the key in the same reply, and the model stays on it until the limit resets. A turn that is still running then goes back to your plan with its next tool result, which loads the chat into your plan's cache once. API use is billed separately from your plan.
+- `limitApiKeyMonthlyUsd` is the most the bridge spends on that key in a month, for example `80` to keep $20 of a $100 credit for other projects. Without it there is no limit. The bridge adds up the price of its own requests, since the API does not tell a key how much credit is left. Once the amount is spent, a chat at a plan limit stops at its next step with a note, and goes on when your plan is back. The last step can go a little over.
+- `limitApiKeyRenews` is any date on which that credit renews, in local time, such as `"2027-01-03T22:17"`. The month is then counted from that day. Without it the count starts on the 1st. For the [credit in a Max or Team plan](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers), the Console's Billing page shows the date.
 - `authTokenCommand` prints a token from `claude setup-token`, which Claude Code uses in place of its saved login. A sign-in elsewhere then does not affect the bridge.
 - The bridge runs the command each time it starts Claude Code and keeps the result in memory only. Restart the bridge after a change to `settings.json` (`python3 scripts/install.py`).
 
@@ -407,7 +411,7 @@ On a Mac, everything lives in `~/Library/Application Support/Claude for ChatGPT 
 | `sessions/` | Native session records, system prompts and an encrypted retry cache that expires after 24 hours |
 | `logs/` | Request, model, tool-name and lifecycle metadata, and service errors. An install starts a new log once it passes 20 MB |
 | `launch.json`, `token`, `gateway-key` | Settings from setup, and the local keys between the app and the bridge |
-| `settings.json` | Optional, not written by setup: `idleCompaction`, `idleCompactMinTokens`, `reopenWindow`, `limitApiKeyCommand` and `authTokenCommand` |
+| `settings.json` | Optional, not written by setup: `idleCompaction`, `idleCompactMinTokens`, `reopenWindow`, `limitApiKeyCommand`, `limitApiKeyMonthlyUsd`, `limitApiKeyRenews` and `authTokenCommand` |
 | `picker.json`, `backups/` | Picker mode's record of what it changed, and the backups it restores |
 
 Claude Code keeps its own transcripts of these chats in `~/.claude/projects/`, in the folder whose name ends in `Claude-for-ChatGPT-Desktop-sessions-empty-workspace`. Uninstalling, even with `--delete-data`, leaves them.
