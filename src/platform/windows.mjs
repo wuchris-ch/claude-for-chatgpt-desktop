@@ -1,6 +1,6 @@
 // How the bridge runs Claude Code on Windows. Node cannot send a gentle signal
 // there: child.kill() ends the process at once, whatever signal it names.
-import {spawn} from 'node:child_process';
+import {execFile, spawn} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -71,6 +71,29 @@ export function replaceFile(from,to,waitMs=2000) {
     }
   }
 }
+// Writes each image as a JPEG of at most side px, turned upright by its
+// orientation tag, which most phone photos need.
+const ENCODE=`$ProgressPreference='SilentlyContinue';Add-Type -AssemblyName System.Drawing
+$codec=[Drawing.Imaging.ImageCodecInfo]::GetImageEncoders()|Where-Object{$_.MimeType -eq 'image/jpeg'}
+$options=New-Object Drawing.Imaging.EncoderParameters 1
+$options.Param[0]=New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality),([long]$env:BRIDGE_QUALITY)
+$turns=@{2='RotateNoneFlipX';3='Rotate180FlipNone';4='Rotate180FlipX';5='Rotate90FlipX';6='Rotate90FlipNone';7='Rotate270FlipX';8='Rotate270FlipNone'}
+foreach($file in (ConvertFrom-Json $env:BRIDGE_IMAGES)){
+  $image=$null;$canvas=$null;$draw=$null
+  try{
+    $image=[Drawing.Image]::FromFile($file.from)
+    if($image.PropertyIdList -contains 274){$turn=$turns[[int]$image.GetPropertyItem(274).Value[0]];if($turn){$image.RotateFlip($turn)}}
+    $scale=[Math]::Min(1,[double]$env:BRIDGE_SIDE/[Math]::Max($image.Width,$image.Height))
+    $w=[int][Math]::Max(1,[Math]::Round($image.Width*$scale));$h=[int][Math]::Max(1,[Math]::Round($image.Height*$scale))
+    $canvas=New-Object Drawing.Bitmap $w,$h,([Drawing.Imaging.PixelFormat]::Format24bppRgb)
+    $draw=[Drawing.Graphics]::FromImage($canvas);$draw.Clear([Drawing.Color]::White)
+    $draw.InterpolationMode='HighQualityBicubic';$draw.PixelOffsetMode='HighQuality'
+    $draw.DrawImage($image,(New-Object Drawing.Rectangle 0,0,$w,$h))
+    $canvas.Save($file.to,$codec,$options)
+  }catch{}finally{foreach($x in $draw,$canvas,$image){if($x){$x.Dispose()}}}
+}`;
+export const encodeImages=(files,{side,quality})=>new Promise((resolve,reject)=>execFile(path.join(env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',Buffer.from(ENCODE,'utf16le').toString('base64')],
+  {windowsHide:true,timeout:120000,env:{...env,BRIDGE_IMAGES:JSON.stringify(files.map(({from,to})=>({from,to}))),BRIDGE_SIDE:String(side),BRIDGE_QUALITY:String(Math.round(quality*100))}},error=>error?reject(error):resolve()));
 // The installer cannot signal the bridge, so it asks over HTTP with the token.
 export const localShutdown=true;
 export const STOP_SIGNALS=['SIGINT','SIGBREAK','SIGHUP'];

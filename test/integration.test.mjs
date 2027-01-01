@@ -1032,6 +1032,16 @@ test('large screenshot histories fit normal inference and compaction after bound
   assert.ok(session.record.imageCutoff>200);
  }
 });
+test('too many images in one message end the turn with the number that fits, and the next batch goes through',async t=>{
+ const {post,logs}=await setup(t);const first=request('look at my photos');
+ const photos=n=>Array.from({length:n},(_,i)=>({type:'input_image',image_url:'data:image/jpeg;base64,'+String(i).padStart(8,'0')+'A'.repeat(600*1024)}));
+ first.input.at(-1).content.push(...photos(60));
+ const refused=await post(first);assert.equal(refused.status,200);
+ assert.match(await refused.text(),/response\.failed.*invalid_prompt.*This message has 60 images.*batches of up to 29/s);
+ assert.equal(logs.filter(x=>x.event==='claude_start').length,0);
+ const batch=request('first batch','u2').input.at(-1);batch.content.push(...photos(20));
+ assert.match(JSON.stringify(output(await(await post({...first,input:[...first.input,batch]})).text())),/first batch/);
+});
 test('a running native image history rebuilds once at the window boundary and then resumes',async t=>{
  const {post,b,logs}=await setup(t);const first=request('invoke-tool');
  const a=output(await(await post(first)).text());const call=a[0];
