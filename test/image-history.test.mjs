@@ -62,15 +62,15 @@ test('attachments count toward the request window, and the oldest earlier images
 test('attachments for the current request and the newest tool image stay when earlier ones give way',()=>{
  const turn=i=>[{type:'message',role:'user',content:[{type:'input_text',text:'shot '+i},png(0.5,'u'+i)]},{type:'message',role:'assistant',content:[{type:'output_text',text:'seen '+i}]}];
  const current={type:'message',role:'user',content:[{type:'input_text',text:'latest'},png(0.5,'now'),png(0.5,'now2')]};
- const input=[...Array.from({length:40},(_,i)=>turn(i)).flat(),{type:'function_call',call_id:'t',name:'exec',arguments:'{}'},{type:'function_call_output',call_id:'t',output:[{type:'input_text',text:'one tool image'},png(0.3,'t')]},current];
- // 21.3 MiB: the 19 oldest attachments bring it to 11.8.
+ const input=[...Array.from({length:44},(_,i)=>turn(i)).flat(),{type:'function_call',call_id:'t',name:'exec',arguments:'{}'},{type:'function_call_output',call_id:'t',output:[{type:'input_text',text:'one tool image'},png(0.3,'t')]},current];
+ // 23.3 MiB: the 23 oldest attachments bring it to 11.8.
  const bounded=boundToolImages(input);
- assert.equal(bounded.cutoff,0);assert.equal(bounded.userCutoff,19);
- for(let i=0;i<19;i++){assert.match(bounded.input[i*2].content[1].text,placeholder);assert.equal(bounded.input[i*2].content[0].text,'shot '+i);}
- assert.equal(bounded.input[38],input[38]);
+ assert.equal(bounded.cutoff,0);assert.equal(bounded.userCutoff,23);
+ for(let i=0;i<23;i++){assert.match(bounded.input[i*2].content[1].text,placeholder);assert.equal(bounded.input[i*2].content[0].text,'shot '+i);}
+ assert.equal(bounded.input[46],input[46]);
  assert.equal(bounded.input.at(-1),current);assert.equal(bounded.input.at(-2).output[1],input.at(-2).output[1]);
  const earlier=boundToolImages(input.slice(0,-1).concat({...current,content:current.content.slice(0,2)}));
- assert.equal(earlier.userCutoff,18);assert.equal(earlier.input[36],input[36]);assert.equal(earlier.input[38],input[38]);
+ assert.equal(earlier.userCutoff,22);assert.equal(earlier.input[44],input[44]);assert.equal(earlier.input[46],input[46]);
 });
 
 test('screenshots the user attached stay for the whole turn, while Claude takes its own',()=>{
@@ -81,14 +81,14 @@ test('screenshots the user attached stay for the whole turn, while Claude takes 
  const commentary={type:'message',role:'assistant',content:[{type:'output_text',text:'Taking a screenshot.'}],phase:'commentary'};
  const shot=i=>[{type:'custom_tool_call',call_id:'c'+i,name:'exec',input:'screenshot'},{type:'custom_tool_call_output',call_id:'c'+i,output:[{type:'input_text',text:'page '+i},png(0.45,'t'+i)]}];
  const shots=n=>Array.from({length:n},(_,i)=>shot(i)).flat();
- const input=[earlier,answer,now,commentary,...shots(33)];
+ const input=[earlier,answer,now,commentary,...shots(35)];
  const bounded=boundToolImages(input);
  assert.equal(bounded.input[2],now);
  assert.match(bounded.input[0].content[1].text,placeholder);
  assert.match(bounded.input[5].output[1].text,toolPlaceholder);
  assert.equal(bounded.input.at(-1).output[1],input.at(-1).output[1]);
  // After a Stop, the next turn's attachments are the current ones.
- const stopped=[earlier,answer,now,...shots(33),{type:'message',role:'developer',content:[{type:'input_text',text:'<turn_aborted>The user interrupted.</turn_aborted>'}]},{type:'message',role:'user',content:[{type:'input_text',text:'next'},...Array.from({length:12},(_,i)=>png(0.5,'x'+i))]}];
+ const stopped=[earlier,answer,now,...shots(35),{type:'message',role:'developer',content:[{type:'input_text',text:'<turn_aborted>The user interrupted.</turn_aborted>'}]},{type:'message',role:'user',content:[{type:'input_text',text:'next'},...Array.from({length:12},(_,i)=>png(0.5,'x'+i))]}];
  const after=boundToolImages(stopped);
  assert.ok(after.userCutoff>=2);assert.equal(after.input.at(-1),stopped.at(-1));
 });
@@ -116,9 +116,9 @@ test('after a compaction, the screenshots in the messages it kept give way, apar
  assert.equal(again.userCutoff,bounded.userCutoff);
  // A compaction in the middle of a turn keeps its newest message, even when
  // the earlier ones alone would not bring the request into its window.
- const midTurn=boundToolImages([...Array.from({length:9},(_,i)=>kept(i)),...context,{...newest,content:[newest.content[0],...Array.from({length:25},(_,i)=>png(0.6,'big'+i))]},checkpoint]);
+ const midTurn=boundToolImages([...Array.from({length:9},(_,i)=>kept(i)),...context,{...newest,content:[newest.content[0],...Array.from({length:28},(_,i)=>png(0.6,'big'+i))]},checkpoint]);
  assert.equal(midTurn.userCutoff,9);
- assert.equal(midTurn.input.at(-2).content.length,26);assert.ok(midTurn.input.at(-2).content.slice(1).every(c=>c.type==='input_image'));
+ assert.equal(midTurn.input.at(-2).content.length,29);assert.ok(midTurn.input.at(-2).content.slice(1).every(c=>c.type==='input_image'));
 });
 
 test('images count at the size Claude Code sends them, so large renders do not fill the window at once',()=>{

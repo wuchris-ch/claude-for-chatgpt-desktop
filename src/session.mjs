@@ -8,6 +8,7 @@ import {ListToolsRequestSchema, CallToolRequestSchema} from '@modelcontextprotoc
 import {digest, thinkingKind, isCheckpoint, isAgentsRefresh, normalizeTools, mcpResult, systemPrompt, userInput, fitReplay, fitReplayBytes, replayEstimate, replayImageNote, asPrompt, mergeText, steeringPrompt, isResult, isCallResult, isHostCall, isIncoming, newNotes, inputKey, historyItems, historyStamp, historyMarks, historyDifference, extendsHistory, historyEnd, afterStop, stoppedTurnNote, resumeAfterStop, resampledSteer, userStopped, userTurn, timeNote, goalToolNote, otherModelTurns, otherModelAfterStop, OTHER_MODEL_NOTE, outputSchema, ResponseStream, CompactionStream, COMPACTION_REQUEST, COMPLETION_ONLY, COMPLETION_CONTINUE_NOTE, checkpointPrompt, checkpointWithLater, compactLimit, afterWithdrawn, steerItems, loudLines, PLAN_LIMIT_ERRORS, planLimitNote, isSafetyFlag, safetyFlagNote, API_FAILED, CLAUDE_EXITED, PLAN_RESET, NO_CREDIT, noCreditNote, keyBudgetNote} from './protocol.mjs';
 import {effortFor, labelFor, startedModelMatches} from './models.mjs';
 import {boundToolImages, assertModelInputFits} from './image-history.mjs';
+import {fitImages} from './fit-images.mjs';
 import {host} from './platform/index.mjs';
 import {retryCause, resultProblem} from './diagnostics.mjs';
 import {SlowCommands} from './slow.mjs';
@@ -670,11 +671,20 @@ export class Session {
       this.cancel(PLAN_RESET);await this.exiting;await this.resumeOrRecover(body);
     }
     const originalInput=body.input;
+    await fitImages(originalInput,{log:(event,fields)=>this.log(event,fields)});
     const bounded=boundToolImages(originalInput,this.record.imageCutoff??0,this.record.userImageCutoff??0,Buffer.byteLength(JSON.stringify({...body,input:[]})));
     if((bounded.cutoff!==(this.record.imageCutoff??0)||bounded.userCutoff!==(this.record.userImageCutoff??0))&&(this.child||this.record.started||this.resumeItems))await this.reset('image_history_bounded');
     this.record.imageCutoff=bounded.cutoff;this.record.userImageCutoff=bounded.userCutoff;
     body={...body,input:bounded.input};
-    assertModelInputFits(body);
+    // The app shows a failed HTTP request with its status and address, and tries
+    // it five more times. As a failed response it shows the message alone.
+    try{assertModelInputFits(body);}
+    catch(error) {
+      if(body.__bridge_compaction)throw error;
+      this.log('request_too_large',{message:error.message});
+      if(this.child)this.cancel('request_too_large');
+      const stream=new ResponseStream(res,body.model??model.slug);stream.final=true;stream.fail(error.message);return;
+    }
     // A new inference request with no new user message can be regeneration.
     // Exact transport retries have already been handled by the response cache.
     if(!this.child&&this.record.started&&!this.resumeItems&&!body.input.some(x=>isIncoming(x)&&!this.record.seen.includes(inputKey(x))))await this.reset('regeneration_rebuilt');

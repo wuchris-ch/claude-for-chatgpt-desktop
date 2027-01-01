@@ -1,3 +1,4 @@
+import {fittedUrl} from './fit-images.mjs';
 import {createHash, randomUUID, randomBytes, createCipheriv, createDecipheriv} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -254,11 +255,14 @@ export function imageBlock(url) {
 // OpenAI can open. Failing on it broke the thread for Claude for good, since
 // every later request carries it, even one GPT answered first.
 const fileImageNote = id => `[An image from the user's ChatGPT files (${id}) was attached here. Claude cannot open ChatGPT files, so it is not shown. If it matters, ask the user to attach the image itself.]`;
-export function contentBlocks(content) {
+// With sent, an image the bridge prepared for its size is the prepared copy.
+// Matching a thread's history always reads the original.
+export function contentBlocks(content, {sent = false} = {}) {
   if (typeof content === 'string') return [{type: 'text', text: content}];
   return (content ?? []).map(c => {
     if (['input_text', 'output_text', 'text'].includes(c.type)) return {type: 'text', text: c.text};
     if (c.type === 'input_image' && !c.image_url && typeof c.file_id === 'string') return {type: 'text', text: fileImageNote(c.file_id)};
+    if (sent && fittedUrl(c)) return imageBlock(fittedUrl(c));
     if (c.type === 'input_image') return imageBlock(c.image_url);
     if (c.type === 'image' && c.data) return {type: 'image', source: {type: 'base64', media_type: c.mimeType, data: c.data}};
     // GPT's refusals stay in a shared thread's history.
@@ -270,7 +274,7 @@ export function contentBlocks(content) {
 }
 
 export function mcpResult(output) {
-  return {content: contentBlocks(output).map(c => c.type === 'image'
+  return {content: contentBlocks(output, {sent: true}).map(c => c.type === 'image'
     ? {type: 'image', data: c.source.data, mimeType: c.source.media_type} : c)};
 }
 
@@ -716,16 +720,16 @@ export function userInput(items, {replay = false, prefix = true} = {}) {
       out.push({type: 'text', text: '<developer_message>'}, ...blocks, ...(searchConnectorRemoved(blocks.map(c => c.text ?? '').join('\n')) ? [{type: 'text', text: SEARCH_STAYS_NOTE}] : []), {type: 'text', text: '</developer_message>'});
     } else if (x.type === 'message') {
       if (replay) out.push({type: 'text', text: `<history_message role="${x.role}">`});
-      out.push(...contentBlocks(x.content).map(c => x.role === 'user' && c.type === 'text' ? {...c, text: calmGoal(c.text)} : c));
+      out.push(...contentBlocks(x.content, {sent: true}).map(c => x.role === 'user' && c.type === 'text' ? {...c, text: calmGoal(c.text)} : c));
       if (replay) out.push({type: 'text', text: '</history_message>'});
     } else if (x.type === 'agent_message') {
       out.push({type: 'text', text: agentMessageText(x)});
     } else if (x.type === 'configuration_update') {
       out.push({type: 'text', text: configurationText(x)});
     } else if (isHostOutput(x)) {
-      out.push({type: 'text', text: hostOutputText(x)}, ...contentBlocks(x.output), {type: 'text', text: '</host_tool_output>'});
+      out.push({type: 'text', text: hostOutputText(x)}, ...contentBlocks(x.output, {sent: true}), {type: 'text', text: '</host_tool_output>'});
     } else if (isResult(x) && replay) {
-      out.push({type: 'text', text: `<previous_tool_result call_id="${x.call_id}">`}, ...contentBlocks(x.output), {type: 'text', text: '</previous_tool_result>'});
+      out.push({type: 'text', text: `<previous_tool_result call_id="${x.call_id}">`}, ...contentBlocks(x.output, {sent: true}), {type: 'text', text: '</previous_tool_result>'});
     } else if (['function_call', 'custom_tool_call'].includes(x.type) && replay) {
       out.push({type: 'text', text: JSON.stringify({previous_tool_call: replayedCall(x)})});
     } else if (x.type === 'compaction') {

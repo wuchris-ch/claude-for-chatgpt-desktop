@@ -190,6 +190,7 @@ To read it before running it, clone the repository and run `powershell -Executio
 - A chat of 200K tokens or more that sits idle is summarized while its cache is still warm. When you come back after the cache expired, the app shows its usual compaction line first and Claude starts from the summary, so the whole chat is not written to the cache again.
 - Each summary Claude writes ends with the path of the chat's full history on your computer, so Claude can look up a detail the summary left out.
 - When the app asks Claude for a small background job, such as a chat title or a suggested message, it runs on Sonnet, whatever Claude model the chat uses.
+- A message can hold about 65 phone photos at the full size Claude Code sends. With more, a note says how many fit in one message.
 - Chats full of screenshots stay under the request size limit, and a tool call the app never answers can't hold a session forever.
 
 **Tested**
