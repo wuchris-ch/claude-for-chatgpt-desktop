@@ -83,7 +83,7 @@ foreach($file in (ConvertFrom-Json $env:BRIDGE_IMAGES)){
   try{
     $image=[Drawing.Image]::FromFile($file.from)
     if($image.PropertyIdList -contains 274){$turn=$turns[[int]$image.GetPropertyItem(274).Value[0]];if($turn){$image.RotateFlip($turn)}}
-    $scale=[Math]::Min(1,[double]$env:BRIDGE_SIDE/[Math]::Max($image.Width,$image.Height))
+    $scale=[Math]::Min(1.0,[double]$env:BRIDGE_SIDE/[Math]::Max($image.Width,$image.Height))
     $w=[int][Math]::Max(1,[Math]::Round($image.Width*$scale));$h=[int][Math]::Max(1,[Math]::Round($image.Height*$scale))
     $canvas=New-Object Drawing.Bitmap $w,$h,([Drawing.Imaging.PixelFormat]::Format24bppRgb)
     $draw=[Drawing.Graphics]::FromImage($canvas);$draw.Clear([Drawing.Color]::White)
